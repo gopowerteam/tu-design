@@ -31,6 +31,8 @@ export type {
   TablePageProjection,
   TableRenderDefinition,
   TreeOptions,
+  TreeRowKeyError,
+  TreeRowKeyMode,
   UseTableRenderOptions,
 } from "./types";
 export { defaultTableMenuItems } from "./context-menu-types";

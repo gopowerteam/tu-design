@@ -23,6 +23,21 @@ describe("toRowId", () => {
     expect(toRowId({ id: 7 }, undefined, 1)).toBe("index-1");
     expect(toRowId({ id: 7 }, "", 4)).toBe("index-4");
   });
+
+  it("空白字符串视为缺 key：退化为 index-N", () => {
+    expect(toRowId({ id: "   " }, "id", 2)).toBe("index-2");
+  });
+
+  it("树形子行兜底：追加父行 id 前缀，避免不同父行相撞", () => {
+    expect(toRowId({}, "id", 0, "index-0")).toBe("index-0.index-0");
+    expect(toRowId({ id: null }, "id", 2, "7")).toBe("7.index-2");
+    expect(toRowId({}, "id", 0, "index-0.index-0")).toBe("index-0.index-0.index-0");
+    expect(toRowId({}, undefined, 0, "index-0")).toBe("index-0.index-0");
+  });
+
+  it("真实 rowKey 不受 parentId 影响", () => {
+    expect(toRowId({ id: 7 }, "id", 0, "parent")).toBe("7");
+  });
 });
 
 describe("scanRows", () => {
@@ -148,6 +163,18 @@ describe("scanRows", () => {
   it("rowKey 未配置：withIndex 下为空 Map（无 index-N 键）、无重复", () => {
     const result = scanRows(rows, undefined, "children", { withIndex: true, withDuplicates: true });
     expect(result.index.size).toBe(0);
+    expect(result.duplicates).toEqual([]);
+    expect(result.missing).toBe(0);
+  });
+
+  it("统计缺 key 行数：根行、子行、空白字符串都计入", () => {
+    const tree: Row[] = [
+      { id: 1, name: "p", children: [{ name: "c1" }, { id: "   ", name: "c2" }, { id: 2 }] },
+      { id: null, name: "root-missing" },
+    ];
+    const result = scanRows(tree, "id", "children", { withIndex: true, withDuplicates: true });
+    expect(result.missing).toBe(3);
+    expect([...result.index.keys()]).toEqual(["1", "2"]);
     expect(result.duplicates).toEqual([]);
   });
 });

@@ -422,6 +422,49 @@ const table = defineTable<User>({
 - **选择不冒泡**：点击选择控件不会触发行 `row-click`；`selection-change` / `update:selected-keys` 仅在选中键集变化时发出，排序/翻页/同页重载（键集不变）不触发，`selection.value` 仍随数据刷新
 - **受控**：`update:selected-keys` 事件支持外部回写选中集；程序化出口 `setSelection(keys)` 允许暂不存在的 key（桩对象语义）、并过滤不可选行
 
+服务端模式与行选择的组合（reload 返回全新行对象，选中按 `rowKey` 键集跟随恢复）：
+
+<DemoPreview file="table-render/ServerSelectionDemo.vue" />
+
+### 从 0.5.x 迁移：选择语义收窄（v0.5.17）
+
+v0.5.17（[#12](https://github.com/gopowerteam/tu-design/issues/12)，commit [`77b369e`](https://github.com/gopowerteam/tu-design/commit/77b369e)）重构行身份与选择快照，修复 rowKey 重复告警跨加载误报。API 签名不变，但有两处对外可观察的行为收窄：
+
+| 行为                                                                | 0.5.16 及更早                            | 0.5.17+                                                                     |
+| ------------------------------------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------- |
+| `setSelection` 传入「历史窗口出现过、当前不在窗口、且未选中」的 key | 返回完整行对象，并参与 `selectable` 过滤 | 返回桩对象（`{ [rowKey]: key }`），不参与 `selectable` 过滤                 |
+| 数据重载后的 `selection-change` / `update:selected-keys`            | 每次数据加载都重发                       | 键集等值时复用旧 `Set` 引用，不再重发；`selection.value` 行对象仍随数据刷新 |
+
+已选中的跨页行不受影响（完整行对象仍驻留），收窄只命中「出现过但未选中、之后离开数据窗口」的 key。
+
+**1. 需要完整行对象时自持缓存**，或确保 `setSelection` 在 key 位于当前数据窗口时调用（如服务端模式在 `onLoad` 的 `update` 回调里预置，见上文）：
+
+```ts
+// 0.5.16 及更早：依赖引擎保留历史行对象
+table.setSelection(savedKeys);
+const rows = table.selection.value; // 历史行仍是完整对象
+
+// 0.5.17+：引擎只保留当前窗口 + 已选中行，业务行对象自行持有
+const rowCache = new Map<number, User>();
+table.setSelection([...rowCache.keys()]);
+const rows = [...rowCache.values()];
+```
+
+**2. 事件只反映键集变化**，需要响应「行对象随数据刷新」时改用 watch：
+
+```ts
+// 0.5.16 及更早：依赖每次 reload 都收到 selection-change
+// 0.5.17+：
+watch(
+  () => table.selection.value,
+  (rows) => {
+    /* 键集未变不再发事件，但这里会触发 */
+  },
+);
+```
+
+背景与迁移讨论见 [#16](https://github.com/gopowerteam/tu-design/issues/16)。
+
 ### rowKey 重复告警
 
 行标识与行选择以 `rowKey` 为准，重复值会让两行争用同一身份。DEV 下按**单批（单次数据窗口）**查重：
@@ -554,7 +597,7 @@ provide("tu-design:page-table-fill", true);
 
 | 属性              | 默认    | 说明                                                                                                           |
 | ----------------- | ------- | -------------------------------------------------------------------------------------------------------------- |
-| `bordered`        | `true`  | 表格外框。默认开启为 0.6.0 起的观感变化，`:bordered="false"` 可关闭                                            |
+| `bordered`        | `true`  | 表格外框。默认开启为 v0.5.15 起的观感变化，`:bordered="false"` 可关闭                                          |
 | `bottom-bordered` | `true`  | 表格底部边框（仅 `bordered: false` 时有意义；`bordered` 外框已含底边）                                         |
 | `single-column`   | `false` | `true` 时不设定行的分割线（单元格无下边线）；表头底线不受影响（可读性硬底线）                                  |
 | `single-line`     | `true`  | `true` 时不设定列的分割线（单元格无右边线）；全网格 = `:single-line="false"`                                   |
@@ -573,7 +616,7 @@ provide("tu-design:page-table-fill", true);
 - 横向滚动时外框左右边随内容滚出视口（外框画在 `table` 元素上）；
 - `fillHeight` + 稀疏内容时，分页条与表格底线之间留有空隙（底线贴内容而非贴分页条）。
 
-### 迁移说明（自 0.6.0）
+### 迁移说明（自 v0.5.15）
 
 默认形态变化：① 表格默认新增外框；② 无分页/单页自隐藏时底部新增闭合线；③ 骨架行新增行线；④ 底线归属从分页条 `border-t` 转移到表格底线（分页条可见场景像素位置重合）。**主回退配方：`:bordered="false"`**——分页条可见场景逐像素还原旧观感；无分页场景会多一条底部线，可再加 `:bottom-bordered="false"` 去除（此时分页场景将以无分隔线呈现，二者不可兼得）。外置 `TTablePagination` 的使用方建议传 `:bottom-bordered="false"` 避免与表格底线叠成双线。
 
@@ -582,6 +625,8 @@ provide("tu-design:page-table-fill", true);
 ## 树形数据
 
 `tree` 配置开启树形数据（父子行）：子行字段默认 `children`，展开按钮（caret）位于**首个业务列单元格内**（对齐 antd/element 习惯，不加独立列），按 `depth × indentSize`（默认 16px）层级缩进。首列**恒左对齐**：caret 占据固定 16px 槽位（叶子行以等宽占位补齐），同层级标签左边缘严格对齐。底层走 TanStack expanded 行模型——展开后的子行进入当前页行序列，分页/选择/排序语义不变。
+
+> 默认 `rowKeyMode: "warn"`：树形要求**所有节点（含子行）**的 `rowKey` 非空且在当前数据窗口内唯一。缺失/重复时 DEV `console.error` 并禁用树形（只渲染顶层行），生产环境同样禁用并触发 `tree-disabled` 事件。需要旧版索引兜底行为时显式设置 `rowKeyMode: "fallback"`。
 
 <DemoPreview file="table-render/TreeTableDemo.vue" />
 
@@ -595,6 +640,7 @@ const table = defineTable<Dept>({
     childrenKey: "children", // 子行字段名，默认 "children"
     defaultExpandAll: true, // 默认全部展开，默认 false
     indentSize: 16, // 每层缩进 px，默认 16
+    rowKeyMode: "warn", // 默认；缺/重复 rowKey 时禁用树形（"fallback" 保留索引兜底）
   },
   columns: [/* ... */],
 });
@@ -607,12 +653,13 @@ const table = defineTable<Dept>({
 
 ### `tree` 配置
 
-| 字段                    | 类型      | 默认         | 说明                                                   |
-| ----------------------- | --------- | ------------ | ------------------------------------------------------ |
-| `childrenKey?`          | `string`  | `"children"` | 子行字段名                                             |
-| `defaultExpandAll?`     | `boolean` | `false`      | 初始是否全部展开                                       |
-| `indentSize?`           | `number`  | `16`         | 每层缩进 px                                            |
-| `paginateExpandedRows?` | `boolean` | `true`       | 展开子行是否参与分页；`false` 时子行始终跟随父行所在页 |
+| 字段                    | 类型                               | 默认         | 说明                                                                       |
+| ----------------------- | ---------------------------------- | ------------ | -------------------------------------------------------------------------- |
+| `childrenKey?`          | `string`                           | `"children"` | 子行字段名                                                                 |
+| `defaultExpandAll?`     | `boolean`                          | `false`      | 初始是否全部展开                                                           |
+| `indentSize?`           | `number`                           | `16`         | 每层缩进 px                                                                |
+| `paginateExpandedRows?` | `boolean`                          | `true`       | 展开子行是否参与分页；`false` 时子行始终跟随父行所在页                     |
+| `rowKeyMode?`           | `"fallback" \| "warn" \| "strict"` | `"warn"`     | 行主键策略：兜底 / DEV 报错并禁用树形 / DEV 抛错；生产环境后两者均禁用树形 |
 
 行为细则：
 
@@ -623,9 +670,21 @@ const table = defineTable<Dept>({
 - **子行选择**：展开后的子行是当前页行序列的独立行——`selection-change`/全选含展开子行；**不做父子级联勾选**（勾父带子/半选态），受控 `expanded` 与详情展开行暂不支持
 - **服务端模式**：children 随行数据返回、展开为纯客户端状态；翻页/排序重取后展开态会被 TanStack autoReset 重置（收起），**建议树形数据配合静态模式或整树返回**
 - **与其他能力叠加**：固定列（缩进在 sticky 首列内正常渲染）、虚拟滚动（展开后行数变化自动传导虚拟窗口）、行选择均可组合
-- **配置防御**：`tree` 非对象或 `childrenKey` 非字符串时 DEV 警告并按普通表格渲染
+- **行主键严格校验（默认 `warn`）**：数据入口（`data` 变化 / `onLoad.update` / `reload` / `setRowKey`）先校验再写 rows；缺 key 或重复 key 时 `treeUsable=false`、`getSubRows` 返回空，只渲染顶层行，`defaultExpandAll` 不生效。DEV 用 `console.error` 报一次（按错误签名去重），生产静默禁用并触发 `tree-disabled`
+- **`fallback` 兼容模式**：根行 `index-N`，子行 `${父 id}.index-${子行父内序号}`；兜底 id 只在兜底命名空间内唯一，真实 rowKey 恰好同形时仍可能撞，且索引随数据顺序/翻页变化
+- **`strict` 开发期失败**：同样在数据入口校验，静态 `data` 链路在 DEV 下直接抛错且不写 rows，适合测试/CI 尽早暴露；服务端 `onLoad.update` 的校验错误会被 load 捕获为错误态（`error` 投影 + 错误占位），不会让组件崩溃。生产环境与 `warn` 一样禁用树形，不抛错
+- **`tree-disabled` 事件**：载荷 `{ reason, missing, duplicates, message }`；`reason` 为 `missing-row-key` / `duplicate-row-key` / `invalid-row-key`，可用于提示用户或上报监控
+- **配置防御**：`tree` 非对象或 `childrenKey` 非字符串时 DEV 警告并按普通表格渲染；`rowKeyMode` 非法时 DEV 警告并回退 `warn`
 - **升级注意**：树形首列此前随列 `align` 居中，现恒左对齐且标签起点右移 20px（含首层）；首列显式写的 `align` 对该列不再生效，需要居中观感的场景暂不支持
 - **不做**：父子级联勾选、受控 expanded（程序化展开/收起 API）、详情展开行（expandable detail row）、懒加载子树
+
+### 树形 rowKey 严格校验迁移（默认 `warn`）
+
+| 旧行为                                    | 新默认（`warn`）                                                                  | 需要旧行为                                 |
+| ----------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------ |
+| 缺 `rowKey` 时子行仍渲染，id 为 `index-N` | DEV `console.error`，树形禁用（只渲染顶层行）；生产同样禁用并触发 `tree-disabled` | `tree: { rowKeyMode: "fallback" }`         |
+| 重复 `rowKey` 仅 DEV 告警，树形继续       | 树形禁用；`strict` 在 DEV 直接抛错                                                | 为所有节点补唯一 `rowKey`                  |
+| 索引兜底 id 可能相撞                      | 严格模式下不产生树形兜底 id                                                       | 仍建议补唯一 `rowKey`，`fallback` 仅作兼容 |
 
 ## 行拖拽排序
 
@@ -686,7 +745,7 @@ function onDragSort(payload: TableDragSortPayload<App>) {
 - **服务端模式**：只发事件、不改内部数据；调用方持久化（批量更新 weight 等）后 `reload()`
 - **排序互斥（动态守卫）**：列排序激活期间把手置灰（排序视图下手动序无意义），取消排序后恢复；与 `defaultSort` / 受控 `sort` 初值同传时 DEV 警告
 - **配置互斥**：与 `tree` / `virtual` 不能同时启用（DEV 警告并忽略 `draggable`）
-- **rowKey 记录级守卫**：当前页任一记录缺 `rowKey` 字段时禁用拖拽并 DEV 警告一次（索引兜底态下行身份不稳定）；空表不触发
+- **rowKey 记录级守卫**：当前页任一记录缺 `rowKey` 字段（`null`/`undefined`/空白字符串）时禁用拖拽并 DEV 警告一次（索引兜底态下行身份不稳定）；空表不触发
 - **布局叠加**：把手列视作最左 sticky 列参与偏移累计（选择列 offset 0 → 把手列 → fixed-left 业务列），列宽计入表格 min-width；行选择、fill 模式、列显隐均可组合；加载骨架含把手列占位
 - **已知限制**：让位为即时重排（无 FLIP 过渡动画）；预览期间页内位次派生的渲染器（如 `r.serial()`）短暂显示原序号，落位提交后即正确；行级谓词 `false` 仅限制不可起拖，仍可被让位越过（pinned 定位语义暂不支持）
 - **不做**：跨页拖拽、触屏支持、键盘拖拽（a11y）、树形层级内拖拽
@@ -1451,12 +1510,13 @@ function imagePreviewColumn(): TableColumnOptions<Product>["render"] {
 | `sort-change`                                      | `(sort: SortableOptions \| undefined)` | 排序变化；受控/非受控的内部交互均经此通知                                                      |
 | `row-click` / `row-dblclick` / `row-contextmenu`   | `(record, index, event)`               | 行交互；`index` = 数据源下标（跨页连续、不受排序影响）；contextmenu 不主动 preventDefault      |
 | `cell-click`                                       | `(record, columnKey, index, event)`    | 单元格点击（columnKey 定位列）；与 `row-click` 冒泡并存——cell 触发时 row-click 也会触发        |
-| `selection-change`                                 | `(rows)`                               | 选中行集变化（含跨页保留行）                                                                   |
+| `selection-change`                                 | `(rows)`                               | 选中键集变化时触发（含跨页保留行）；行对象刷新但键集不变时不重复触发，selection.value 仍刷新   |
 | `update:selected-keys`                             | `(keys)`                               | 选中主键集回写（v-model 可用）                                                                 |
 | `search` / `reset`                                 | `(values)`                             | 搜索表单联动：校验通过后搜索 / 重置为 defaults 后重载时触发，载荷为当前表单值快照              |
 | `load-error`                                       | `(error)`                              | `error` 投影变为有值时触发（内部 onLoad 失败或外部 `error`）；内部错误在下一次 load 开始时清除 |
 | `update:visible-keys` / `column-visibility-change` | `(keys)`                               | 列显隐；前者支持 v-model，后者受控/非受控均触发供持久化                                        |
 | `drag-sort`                                        | `(payload: TableDragSortPayload)`      | 行拖拽成功落位（取消路径不发）；`{ from, to, record, rows }`，见[行拖拽排序](#行拖拽排序)      |
+| `tree-disabled`                                    | `(error: TreeRowKeyError)`             | 树形因 rowKey 缺失/重复被禁用（默认 `warn` 与 `strict` 均触发）；见[树形数据](#树形数据)       |
 | `context-menu`                                     | `(ctx: TableContextMenuContext)`       | 右键菜单已打开（`contextMenu` 显式开启时）；`ctx.target` 为九态判别联合                        |
 | `context-menu-select`                              | `(value, ctx)`                         | 业务菜单项无 `onSelect` 时点击的通知出口                                                       |
 
@@ -1631,7 +1691,7 @@ function imagePreviewColumn(): TableColumnOptions<Product>["render"] {
 - **`data` 快照语义**：普通数组为快照（原地修改后调用 `reload()` 可重同步；整体替换外部变量不会被感知）。需要响应式/异步数据请传 `ref`/getter；深改嵌套后调用 `reload()` 或整体替换顶层引用。
 - **排序改的是页码**：服务端模式下切换排序会自动回到第 1 页；`setPageSize` 默认同样归位第 1 页，`resetPageOnPageSizeChange: false` 时改为保持当前首行（v9 语义）。
 - **本地分页的 total 口径**：静态模式 `page.total` = 引擎可见行数（树形默认含展开子行；`tree.paginateExpandedRows: false` 时为顶层行数），随展开/收起变化；服务端模式仍为 `update(data, total)` 回写值。分页条可见性与页码窗口统一看 `page.pageCount`（手工构造 definition 时按 `ceil(total/pageSize)` 兜底）。
-- **`rowKey` 字段缺失**时按行索引兜底，并在 DEV 下警告一次（仅一次，不会刷屏）；但**行选择场景例外**：rowKey 无效时禁用选择而非兜底（索引作行 id 会跨页串选）。
+- **`rowKey` 字段缺失**：扁平表按行索引兜底并在 DEV 警告一次；树形默认 `rowKeyMode: "warn"`，缺/重复时**禁用树形**而非兜底（只渲染顶层行，生产环境同样生效）。`rowKeyMode: "fallback"` 可恢复树形索引兜底（根 `index-N`、子行 `${父 id}.index-${子行序号}`），但索引会随数据顺序/翻页变化，且极端情况下可能与真实 key 同形。**行选择场景例外**：rowKey 无效时禁用选择而非兜底（索引作行 id 会跨页串选）。
 - **固定列需要数字 `width`**：`fixed` 列缺数字宽度时 DEV 警告并按普通列渲染（sticky 偏移无法从字符串/百分比宽度推算）；固定列是纯渲染层 sticky，不写 TanStack pinning 状态。
 - **虚拟滚动需要 `height`**：`virtual: true` 缺容器高度时 DEV 警告并降级普通渲染；大分页（如 `pageSize: 10000`）配合虚拟化使用，避免窗口外行进入 DOM。
 - **树形数据的展开是纯客户端状态**：children 随行数据返回即可；`tree` 配置无效（非对象 / `childrenKey` 非字符串）时 DEV 警告并忽略。父子级联勾选、受控 expanded、详情展开行暂不支持。

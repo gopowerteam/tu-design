@@ -220,6 +220,21 @@ export interface TableDragSortPayload<T extends DataRecord = DataRecord> {
   rows: T[];
 }
 
+/** 树形行主键策略 */
+export type TreeRowKeyMode = "fallback" | "warn" | "strict";
+
+/** 树形行主键校验错误（tree-disabled 事件载荷） */
+export interface TreeRowKeyError {
+  /** 失败原因：缺 key / 重复 key / rowKey 配置无效 */
+  reason: "missing-row-key" | "duplicate-row-key" | "invalid-row-key";
+  /** 当前数据窗口内缺 key 的行数 */
+  missing: number;
+  /** 当前数据窗口内重复的 id 列表（批内去重、首次发现序） */
+  duplicates: string[];
+  /** 可直接用于日志/提示的完整文案 */
+  message: string;
+}
+
 /**
  * 树形数据配置（T 系列）。
  *
@@ -239,6 +254,13 @@ export interface TreeOptions {
    * total/pageCount 按顶层行计算。
    */
   paginateExpandedRows?: boolean;
+  /**
+   * 行主键策略，默认 "warn"：
+   * - "fallback"：缺 rowKey 时使用索引/父路径兜底；
+   * - "warn"：严格校验；DEV 报错并禁用树形，生产禁用树形；
+   * - "strict"：严格校验；DEV 抛错，生产禁用树形。
+   */
+  rowKeyMode?: TreeRowKeyMode;
 }
 
 /** 列显隐配置 */
@@ -313,6 +335,10 @@ export interface TableRenderDefinition<T extends DataRecord = DataRecord> {
   height: number | string | undefined;
   /** 树形配置（引擎校验后的回传，供组件读取 indentSize；无效配置被忽略时为 undefined） */
   tree: TreeOptions | undefined;
+  /** 树形是否可用：rowKeyMode 非 fallback 且当前数据窗口行主键无效时为 false（手工 definition 可省略） */
+  treeUsable?: Readonly<Ref<boolean>>;
+  /** 最近一次树形行主键校验错误；恢复有效时 undefined（手工 definition 可省略） */
+  treeError?: Readonly<Ref<TreeRowKeyError | undefined>>;
   /** 行拖拽配置（引擎校验后的回传；与 tree/virtual 冲突被忽略时为 undefined） */
   draggable: TableDraggableOptions<T> | undefined;
   /**

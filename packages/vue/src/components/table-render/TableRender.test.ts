@@ -1797,6 +1797,213 @@ describe("TableRender 树形数据（tree）", () => {
     expect(onLoad).toHaveBeenCalledTimes(1); // 展开不触发取数
     wrapper.unmount();
   });
+
+  const NO_KEY_TREE: any[] = [
+    {
+      name: "总部A",
+      age: 40,
+      children: [
+        {
+          name: "研发A",
+          age: 30,
+          children: [{ name: "前端A", age: 25 }],
+        },
+      ],
+    },
+    {
+      name: "总部B",
+      age: 35,
+      children: [
+        {
+          name: "研发B",
+          age: 28,
+          children: [{ name: "前端B", age: 22 }],
+        },
+      ],
+    },
+  ];
+
+  it("默认 warn：缺 rowKey 时数据入口报错并禁用树形，只渲染顶层行", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { wrapper, def } = makeTableRender({
+      data: NO_KEY_TREE,
+      pageSize: 100,
+      tree: { defaultExpandAll: true },
+    });
+    await flushPromises();
+
+    expect(def().treeUsable?.value).toBe(false);
+    expect(def().treeError?.value?.reason).toBe("missing-row-key");
+    expect(def().treeError?.value?.missing).toBe(6);
+    expect(dataRows(wrapper)).toHaveLength(2);
+    expect(wrapper.find('tbody button[aria-label="展开"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("研发A");
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("缺少 rowKey"));
+    const emitted = wrapper.findComponent(TableRender).emitted("tree-disabled");
+    expect(emitted?.[0]?.[0]).toMatchObject({ reason: "missing-row-key", missing: 6 });
+    wrapper.unmount();
+  });
+
+  it("fallback：缺 rowKey 时保留树形，父子路径兜底 id 全局唯一且展开隔离", async () => {
+    const { wrapper, def } = makeTableRender({
+      data: NO_KEY_TREE,
+      pageSize: 100,
+      tree: { rowKeyMode: "fallback", defaultExpandAll: true },
+    });
+    await flushPromises();
+
+    expect(def().treeUsable?.value).toBe(true);
+    const ids = def()
+      .table.getRowModel()
+      .flatRows.map((row) => row.id);
+    expect(ids).toEqual([
+      "index-0",
+      "index-0.index-0",
+      "index-0.index-0.index-0",
+      "index-1",
+      "index-1.index-0",
+      "index-1.index-0.index-0",
+    ]);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(dataRows(wrapper)).toHaveLength(6);
+
+    // 收起总部B后，总部A的孙行仍只受总部A控制
+    await wrapper.findAll("tbody tr")[3]!.find('button[aria-label="收起"]').trigger("click");
+    expect(dataRows(wrapper).map((row) => row[0])).toEqual(["总部A", "研发A", "前端A", "总部B"]);
+    wrapper.unmount();
+  });
+
+  it("聚合式：defineTable 未配 rowKey，由 TableRender prop 回填后使用真实树形 id", async () => {
+    const box: { def?: TableRenderDefinition<User> } = {};
+    const Host = defineComponent({
+      setup() {
+        box.def = defineTable<User>({
+          columns: baseColumns(),
+          data: TREE,
+          pageSize: 100,
+          tree: { defaultExpandAll: true },
+        });
+        return () => h(TableRender, { rowKey: "id", definition: box.def });
+      },
+    });
+    const wrapper = mount(Host, { attachTo: document.body });
+    await flushPromises();
+
+    expect(box.def!.treeUsable?.value).toBe(true);
+    expect(box.def!.table.getRowModel().flatRows.map((row) => row.id)).toEqual([
+      "1",
+      "11",
+      "111",
+      "12",
+      "2",
+    ]);
+    wrapper.unmount();
+  });
+
+  it("strict：缺 rowKey 时 DEV 直接抛错，数据不落 rows", () => {
+    expect(() =>
+      makeTableRender({
+        data: NO_KEY_TREE,
+        pageSize: 100,
+        tree: { rowKeyMode: "strict" },
+      }),
+    ).toThrow(/缺少 rowKey/);
+  });
+
+  it("默认 warn：重复 rowKey 时禁用树形并上报 duplicate-row-key", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const duplicate = [
+      {
+        id: 1,
+        name: "总部",
+        age: 40,
+        children: [
+          { id: 9, name: "子A", age: 1 },
+          { id: 9, name: "子B", age: 2 },
+        ],
+      },
+    ];
+    const { wrapper, def } = makeTableRender({
+      data: duplicate,
+      pageSize: 100,
+      tree: { defaultExpandAll: true },
+    });
+    await flushPromises();
+
+    expect(def().treeUsable?.value).toBe(false);
+    expect(def().treeError?.value?.reason).toBe("duplicate-row-key");
+    expect(def().treeError?.value?.duplicates).toEqual(["9"]);
+    expect(dataRows(wrapper)).toHaveLength(1);
+    expect(wrapper.text()).not.toContain("子A");
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("重复值"));
+    wrapper.unmount();
+  });
+
+  it("tree.rowKeyMode 非法值：DEV 警告并回退 warn", () => {
+    const { def } = makeTableRender({
+      data: TREE,
+      pageSize: 100,
+      tree: { rowKeyMode: "nope" as never },
+    });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("tree.rowKeyMode"));
+    expect(def().tree?.rowKeyMode).toBe("warn");
+    expect(def().treeUsable?.value).toBe(true);
+  });
+
+  it("默认 warn：数据恢复有效后重新启用树形并重置展开态", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const data = ref<any[]>(TREE);
+    const { wrapper, def } = makeTableRender({
+      data,
+      pageSize: 100,
+      tree: { defaultExpandAll: true },
+    });
+    await flushPromises();
+    expect(def().treeUsable?.value).toBe(true);
+    expect(dataRows(wrapper)).toHaveLength(5);
+
+    data.value = NO_KEY_TREE;
+    await flushPromises();
+    expect(def().treeUsable?.value).toBe(false);
+    expect(dataRows(wrapper)).toHaveLength(2);
+
+    data.value = TREE;
+    await flushPromises();
+    expect(def().treeUsable?.value).toBe(true);
+    expect(def().treeError?.value).toBeUndefined();
+    expect(dataRows(wrapper)).toHaveLength(5);
+    wrapper.unmount();
+  });
+
+  it("strict：服务端 update 缺 rowKey → 转为错误态且树形禁用", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onLoad = vi.fn(({ update }: any) => update(NO_KEY_TREE, 6));
+    const { wrapper, def } = makeServerRender(onLoad, { tree: { rowKeyMode: "strict" } });
+    await flushPromises();
+
+    expect(def().treeUsable?.value).toBe(false);
+    expect(def().error.value?.message).toContain("缺少 rowKey");
+    expect(wrapper.find("[data-error]").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("默认 warn：服务端按当前页校验，翻页后有效页恢复树形", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onLoad = vi.fn(({ update, page }: any) =>
+      update(page.pageIndex === 1 ? NO_KEY_TREE : TREE, 20),
+    );
+    const { wrapper, def } = makeServerRender(onLoad, { tree: { defaultExpandAll: true } });
+    await flushPromises();
+
+    expect(def().treeUsable?.value).toBe(false);
+    expect(dataRows(wrapper)).toHaveLength(2);
+
+    def().setPageIndex(2);
+    await flushPromises();
+    expect(def().treeUsable?.value).toBe(true);
+    expect(dataRows(wrapper)).toHaveLength(5);
+    wrapper.unmount();
+  });
 });
 
 // ---- 错误态（error / load-error / #error 插槽） --------------------------------
@@ -2525,7 +2732,7 @@ describe("TableRender rowKey 告警与行身份（rowKey 重构）", () => {
     const { def } = makeTableRender({
       data: tree,
       pageSize: 100,
-      tree: {},
+      tree: { rowKeyMode: "fallback" },
       rowSelection: "checkbox",
     });
     await flushPromises();

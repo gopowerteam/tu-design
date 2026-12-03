@@ -39,8 +39,10 @@ import type {
   TableRenderDefinition,
   TableSelectionOptions,
   TreeOptions,
+  TreeRowKeyError,
 } from "./types";
 import { useTableRender } from "./useTableRender";
+import { hasRowKeyValue } from "./row-index";
 import { createRowSnapshot, useRowDrag } from "./useRowDrag";
 
 // boolean flags 用运行时声明 + default: undefined 禁用 Vue 的 Boolean casting
@@ -48,7 +50,7 @@ import { createRowSnapshot, useRowDrag } from "./useRowDrag";
 const props = defineProps({
   /** 聚合式（推荐）：defineTable 返回的定义对象 */
   definition: { type: Object as PropType<TableRenderDefinition<any>> },
-  /** 数据主键（记录缺字段时以行索引兜底） */
+  /** 数据主键（树形默认严格校验；记录缺字段时按 tree.rowKeyMode 兜底或禁用树形） */
   rowKey: { type: String, required: true },
   /** 拆分式：与 definition 二选一，definition 优先（支持分组列节点；列泛型不约束记录形态） */
   columns: { type: Array as PropType<TableColumnNode<any>[]> },
@@ -174,6 +176,8 @@ const emit = defineEmits<{
   /** 行拖拽落位（仅成功 drop 触发，取消路径不发）：from/to 为页内索引，rows = 当前页新行序。
    * 静态模式引擎已先行重排，调用方应回写自身数据源；服务端模式需持久化后 reload */
   "drag-sort": [payload: TableDragSortPayload];
+  /** 树形因 rowKey 缺失/重复被禁用时触发（生产环境同样触发） */
+  "tree-disabled": [error: TreeRowKeyError];
 }>();
 
 defineSlots<{
@@ -603,9 +607,20 @@ const body = computed<TableBodyLine[]>(() => {
 });
 
 // ---- 树形数据（T 系列） ------------------------------------------------------
-// 引擎是唯一解析点（无效配置已 warn 并忽略，回传 undefined）；tree 为 undefined 时不渲染缩进与 caret
+// 引擎是唯一解析点（无效配置已 warn 并忽略，回传 undefined）；tree 为 undefined 时不渲染缩进与 caret。
+// treeUsable 是动态投影：warn/strict 模式下 rowKey 无效时引擎会禁用树形，渲染层必须同步收起。
 const tree = instance.tree;
+const treeUsable = instance.treeUsable ?? ref(true);
+const treeError = instance.treeError ?? ref<TreeRowKeyError | undefined>(undefined);
 const treeIndent = tree?.indentSize ?? 16;
+const effectiveTree = computed(() => (treeUsable.value ? tree : undefined));
+watch(
+  treeError,
+  (error) => {
+    if (error) emit("tree-disabled", error);
+  },
+  { immediate: true },
+);
 
 // ---- 虚拟滚动 / 填充模式 ------------------------------------------------------
 // definition 优先于 prop（配置定版，不支持运行时切换）
@@ -637,7 +652,7 @@ const drag = useRowDrag();
 
 // rowKey 记录级守卫：当前页任一记录缺 rowKey 字段 → 禁用拖拽（索引兜底态下行身份不稳定）
 const dragKeysValid = computed(
-  () => !dragEnabled.value || body.value.every((line) => line.record[props.rowKey] != null),
+  () => !dragEnabled.value || body.value.every((line) => hasRowKeyValue(line.record[props.rowKey])),
 );
 let dragRowKeyWarned = false;
 watch(
@@ -843,7 +858,7 @@ const headerModel = computed<TableHeaderViewModel>(() => ({
   headerIndeterminate: headerIndeterminate.value,
   dragEnabled: dragEnabled.value,
   dragWidth,
-  treeColumnKey: tree ? visibleColumns.value[0]?.key : undefined,
+  treeColumnKey: effectiveTree.value ? visibleColumns.value[0]?.key : undefined,
   columnSettingsEntry: props.columnSettingsPlacement === "header" && showColumnSettings.value,
 }));
 
@@ -1054,7 +1069,10 @@ defineExpose({
                   stickyClass(stickyOf, column.key, stickyOpts),
                 ]"
                 :style="[
-                  { textAlign: tree && colIndex === 0 ? 'left' : (column.align ?? 'center') },
+                  {
+                    textAlign:
+                      effectiveTree && colIndex === 0 ? 'left' : (column.align ?? 'center'),
+                  },
                   stickyStyle(stickyOf, column.key, false),
                 ]"
               >
@@ -1096,7 +1114,7 @@ defineExpose({
               :selection="hasSelection ? selection.type : undefined"
               :selected="selectedKeys.has(item.line.key)"
               :sticky="stickyOf"
-              :tree-indent="tree ? treeIndent : undefined"
+              :tree-indent="effectiveTree ? treeIndent : undefined"
               :drag-column="dragEnabled"
               :drag-disabled="rowDragDisabled(item.line)"
               :dragging="drag.draggingKey.value === item.line.key"
@@ -1131,7 +1149,7 @@ defineExpose({
               :selection="hasSelection ? selection.type : undefined"
               :selected="selectedKeys.has(line.key)"
               :sticky="stickyOf"
-              :tree-indent="tree ? treeIndent : undefined"
+              :tree-indent="effectiveTree ? treeIndent : undefined"
               :drag-column="dragEnabled"
               :drag-disabled="rowDragDisabled(line)"
               :dragging="drag.draggingKey.value === line.key"

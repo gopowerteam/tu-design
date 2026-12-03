@@ -48,6 +48,7 @@ vp run ready            # check + 递归 test + 递归 build —— 不含 typec
 1. `pnpm release <version>`（版本号显式传入）：`recursive` + `all` 让全 workspace 统一版本，`execute` 钩子自动 `vp run -r generate:registry`，产物随 release commit 一并提交 → 单 commit + tag `v{version}` + push。
 2. tag 触发 `.github/workflows/publish.yml`：按 `PACKAGES`（`@tu-design/vue @tu-design/cli`）校验版本一致 → `pnpm pack`（prepack 完整构建）→ npm OIDC 发布 → changelogithub 生成 Release。**新增可发布包必须加进 `PACKAGES`；`@tu-design/docs` 私有，禁止加入。**
 3. 手动兜底：`vp run publish:pkg`（`pnpm publish` 会触发 prepack 构建）。changesets 已退役。
+4. Release notes 由 changelogithub 从**提交标题**生成（commit body 不进 Release）：对外可观察的行为/语义变更必须用 `!`（如 `feat(table-render)!:`）或 `BREAKING CHANGE:` footer 标注，才会自动产出 Breaking 段；漏标时按行为变更在对应 Release body 手工补记，并在组件文档加「从 0.5.x 迁移」类小节（先例：#12 / #16）。
 
 ## 组件更新 e2e（playground）
 

@@ -132,7 +132,8 @@ describe("Calendar（standalone）", () => {
   });
 
   it("numOfMonths=2 渲染双月格子（getOffset 偏移月）", async () => {
-    await openCalendar({ numOfMonths: 2 });
+    // 钉住视图月，避免测试依赖运行日期（与上方 v-model 用例同口径）
+    await openCalendar({ numOfMonths: 2, defaultValue: "2026-10-09" });
     const values = [
       ...document.body.querySelectorAll('[data-part="table-cell-trigger"][data-view="day"]'),
     ].map((el) => el.getAttribute("data-value") ?? "");

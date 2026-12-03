@@ -11,21 +11,43 @@ export interface ScanOptions {
 export interface ScanResult<T> {
   index: Map<string, T>;
   duplicates: string[];
+  /** rowKey 已配置时，值为空（null/undefined/空白字符串）的行数 */
+  missing: number;
+}
+
+/**
+ * rowKey 字段值是否有效：非 null/undefined，且非空白字符串
+ * @param value - rowKey 字段值
+ * @returns 是否可作为行标识
+ */
+export function hasRowKeyValue(value: unknown): boolean {
+  return (
+    value !== undefined && value !== null && !(typeof value === "string" && value.trim() === "")
+  );
 }
 
 /**
  * 行主键 → 行标识字符串（行身份单一权威）
  *
- * 仅当 rowKey 已配置且记录字段非 null/undefined 时取 `String(value)`；
- * 否则退化为 `index-${index}`（索引由调用方按遍历序提供）。
+ * 仅当 rowKey 已配置且记录字段有效时取 `String(value)`；
+ * 否则退化为 `index-${index}`；树形子行追加父行 id 前缀 `${parentId}.index-${index}`，
+ * 避免不同父行/根行共用 `index-N`。
  * @param record - 行记录
  * @param key - rowKey 字段名；未配置时为空
- * @param index - 行索引（退化标识来源）
+ * @param index - 行索引（根数据下标或父行内的子行下标）
+ * @param parentId - 父行 id；根行为 undefined
  * @returns 行标识字符串
  */
-export function toRowId(record: RowRecord, key: string | undefined, index: number): string {
+export function toRowId(
+  record: RowRecord,
+  key: string | undefined,
+  index: number,
+  parentId?: string,
+): string {
   const value = key ? record[key] : undefined;
-  return value === undefined || value === null ? `index-${index}` : String(value);
+  if (hasRowKeyValue(value)) return String(value);
+  const own = `index-${index}`;
+  return parentId === undefined ? own : `${parentId}.${own}`;
 }
 
 /**
@@ -38,7 +60,7 @@ export function toRowId(record: RowRecord, key: string | undefined, index: numbe
  * @param key - rowKey 字段名；未配置时索引与查重均为空
  * @param childrenKey - 子行字段名
  * @param options - 索引/查重开关
- * @returns 行索引与重复 id 列表（跨调用无残留）
+ * @returns 行索引、重复 id 列表与缺失计数（跨调用无残留）
  */
 export function scanRows<T extends RowRecord>(
   rows: readonly T[],
@@ -49,11 +71,12 @@ export function scanRows<T extends RowRecord>(
   const index = new Map<string, T>();
   const seen = new Set<string>();
   const duplicates: string[] = [];
+  let missing = 0;
 
   function visit(list: readonly T[]) {
     for (const record of list) {
       const value = key ? record[key] : undefined;
-      if (value !== undefined && value !== null) {
+      if (hasRowKeyValue(value)) {
         const id = String(value);
         if (options.withIndex) index.set(id, record);
         if (options.withDuplicates) {
@@ -63,6 +86,8 @@ export function scanRows<T extends RowRecord>(
             seen.add(id);
           }
         }
+      } else if (key) {
+        missing++;
       }
       const children = record[childrenKey];
       if (Array.isArray(children)) visit(children as readonly T[]);
@@ -70,5 +95,5 @@ export function scanRows<T extends RowRecord>(
   }
 
   visit(rows);
-  return { index, duplicates };
+  return { index, duplicates, missing };
 }

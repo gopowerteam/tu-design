@@ -13,12 +13,16 @@ import type {
   TableRenderDefinition,
   TableSelectionOptions,
   TreeOptions,
+  TreeRowKeyError,
+  TreeRowKeyMode,
   UseTableRenderOptions,
 } from "./types";
 import type { FormRenderDefinition } from "../form-render";
-import { scanRows, toRowId, type ScanResult } from "./row-index";
+import { hasRowKeyValue, scanRows, toRowId, type ScanResult } from "./row-index";
 
 const DEFAULT_PAGE_SIZE_OPTS = [10, 20, 50, 100];
+
+const TREE_ROW_KEY_MODES: readonly TreeRowKeyMode[] = ["fallback", "warn", "strict"];
 
 /**
  * 每页条数兜底：只接受正数（避免 0/负数/NaN 让分页窗口失真）
@@ -107,6 +111,10 @@ export function useTableRender<T extends DataRecord>(
       warn("tree.childrenKey 必须是字符串，已忽略。");
     } else {
       tree = options.tree;
+      if (tree.rowKeyMode !== undefined && !TREE_ROW_KEY_MODES.includes(tree.rowKeyMode)) {
+        warn('tree.rowKeyMode 必须是 "fallback" | "warn" | "strict"，已回退 "warn"。');
+        tree = { ...tree, rowKeyMode: "warn" };
+      }
       if (
         tree.paginateExpandedRows !== undefined &&
         typeof tree.paginateExpandedRows !== "boolean"
@@ -117,6 +125,7 @@ export function useTableRender<T extends DataRecord>(
     }
   }
   const childrenKey = tree?.childrenKey ?? "children";
+  const treeMode: TreeRowKeyMode = tree?.rowKeyMode ?? "warn";
 
   // ---- 搜索表单（FormRender 联动） -------------------------------------------
   // any：FormRenderDefinition 对 T 不变，DataRecord 版拒收具体 defineForm<Q> 结果（见 types.ts）
@@ -255,6 +264,12 @@ export function useTableRender<T extends DataRecord>(
   let reportedDuplicateSignature: string | undefined;
   /** 缺 rowKey 字段的 DEV 告警只发一次 */
   let missingRowKeyWarned = false;
+  /** 树形是否可用：warn/strict 模式下当前数据窗口主键无效时禁用 */
+  const treeUsable = ref(true);
+  /** 最近一次树形主键校验错误（供组件发 tree-disabled 事件） */
+  const treeError = ref<TreeRowKeyError | undefined>(undefined);
+  /** 树形错误签名：同批错误不重复打印（strict 仍每次抛错） */
+  let treeErrorSignature: string | undefined;
   /** 受控选择状态：单一真相源，onRowSelectionChange 只通知不落盘（避免 setRowSelection 回环） */
   const rowSelectionState = ref<RowSelectionState>({});
 
@@ -317,6 +332,105 @@ export function useTableRender<T extends DataRecord>(
   }
 
   /**
+   * 构造树形主键校验错误
+   * @param key - 校验使用的 rowKey 字段名
+   * @param reason - 失败原因
+   * @param missing - 缺 key 行数
+   * @param duplicates - 重复 id 列表
+   * @returns 可供告警/事件消费的错误对象
+   */
+  function makeTreeRowKeyError(
+    key: string | undefined,
+    reason: TreeRowKeyError["reason"],
+    missing: number,
+    duplicates: string[],
+  ): TreeRowKeyError {
+    const field = key ? `"${key}"` : "（未配置）";
+    const details: string[] = [];
+    if (reason === "invalid-row-key") details.push(`rowKey ${field} 无效`);
+    if (missing > 0) details.push(`${missing} 条记录缺少 rowKey ${field}`);
+    if (duplicates.length > 0) {
+      const sample = duplicates
+        .slice(0, 3)
+        .map((id) => `"${id}"`)
+        .join("、");
+      details.push(`rowKey ${field} 存在重复值（${duplicates.length} 条，例如 ${sample}）`);
+    }
+    return {
+      reason,
+      missing,
+      duplicates,
+      message: `tree 已启用，但${details.join("；")}，树形已禁用（仅渲染顶层行）。`,
+    };
+  }
+
+  /**
+   * 树形主键校验失败处理：禁用树形；strict 在 DEV 抛错，warn 在 DEV 打印一次
+   * @param error - 校验错误
+   */
+  function failTreeRowKey(error: TreeRowKeyError): void {
+    treeUsable.value = false;
+    treeError.value = error;
+    if (!import.meta.env.DEV) return;
+    if (treeMode === "strict") throw new Error(`[tu-design] <TableRender> ${error.message}`);
+    const signature = `${error.reason}:${error.missing}:${error.duplicates.join(",")}`;
+    if (signature === treeErrorSignature) return;
+    treeErrorSignature = signature;
+    console.error(`[tu-design] <TableRender> ${error.message}`);
+  }
+
+  /**
+   * 数据入口校验树形主键：写 rows 前完成，避免先渲染兜底 id 再报错
+   * @param nextRows - 即将写入的数据窗口
+   * @param key - 候选 rowKey（setRowKey 可在赋值前校验）
+   * @param allowPending - rowKey 尚未回填时是否允许跳过（聚合式构造期）
+   */
+  function validateTreeRowKeys(
+    nextRows: readonly T[],
+    key: string | undefined = rowKey.value,
+    allowPending = true,
+  ): void {
+    if (!tree || treeMode === "fallback") {
+      treeUsable.value = true;
+      treeError.value = undefined;
+      treeErrorSignature = undefined;
+      return;
+    }
+    if (!key) {
+      if (allowPending) return;
+      failTreeRowKey(makeTreeRowKeyError(key, "invalid-row-key", 0, []));
+      return;
+    }
+    const { missing, duplicates } = scanRows(nextRows, key, childrenKey, {
+      withIndex: false,
+      withDuplicates: true,
+    });
+    if (missing > 0 || duplicates.length > 0) {
+      failTreeRowKey(
+        makeTreeRowKeyError(
+          key,
+          missing > 0 ? "missing-row-key" : "duplicate-row-key",
+          missing,
+          duplicates,
+        ),
+      );
+      return;
+    }
+    treeUsable.value = true;
+    treeError.value = undefined;
+    treeErrorSignature = undefined;
+  }
+
+  /**
+   * 写入数据窗口：先校验树形主键，再落 rows
+   * @param nextRows - 新的数据窗口
+   */
+  function applyRows(nextRows: T[]): void {
+    validateTreeRowKeys(nextRows);
+    rows.value = nextRows;
+  }
+
+  /**
    * 数据窗口扫描：一次 DFS 双消费（窗口索引 + 批内查重）
    *
    * 索引仅在启用行选择且 rowKey 就绪时维护（未启用选择零开销）；查重只在 DEV 生效。
@@ -331,27 +445,31 @@ export function useTableRender<T extends DataRecord>(
       windowIndex = index;
       if (selectedKeys.value.size > 0) rebuildSelectionProjection();
     }
-    reportDuplicates(duplicates);
+    // 严格树形模式下重复值由树形校验统一上报，避免同批错误打印两次
+    if (!tree || treeMode === "fallback") reportDuplicates(duplicates);
   }
 
   /**
    * 行主键 → TanStack row id；rowKey 缺失时退化为索引（DEV 告警一次）
    * @param record - 行记录
    * @param index - 行索引（rowKey 缺失时的退化 id 来源）
+   * @param parentId - 父行 id（树形子行兜底 id 的父路径）
    * @returns 稳定的行标识字符串
    */
-  function rowIdOf(record: T, index: number): string {
+  function rowIdOf(record: T, index: number, parentId?: string): string {
     const key = rowKey.value;
-    if (!key) return `index-${index}`;
-    const value = record[key];
-    if (value === undefined || value === null) {
-      if (!missingRowKeyWarned && import.meta.env.DEV) {
-        missingRowKeyWarned = true;
-        warn(`部分记录缺少 rowKey 字段 "${key}"，已退化为按行索引标识。`);
-      }
-      return `index-${index}`;
+    const value = key ? record[key] : undefined;
+    if (
+      key &&
+      !hasRowKeyValue(value) &&
+      (!tree || treeMode === "fallback") &&
+      !missingRowKeyWarned &&
+      import.meta.env.DEV
+    ) {
+      missingRowKeyWarned = true;
+      warn(`部分记录缺少 rowKey 字段 "${key}"，已退化为索引标识（树形子行按父路径区分）。`);
     }
-    return toRowId(record, key, index);
+    return toRowId(record, key, index, parentId);
   }
 
   // ---- 引擎组装 -------------------------------------------------------------
@@ -366,10 +484,13 @@ export function useTableRender<T extends DataRecord>(
   const table = useTable<TableRenderFeatures, T>({
     features: TABLE_FEATURES,
     data: rows,
-    getRowId: (originalRow, index) => rowIdOf(originalRow, index),
+    getRowId: (originalRow, index, parent) => rowIdOf(originalRow, index, parent?.id),
     // 树形：子行走 childrenKey（空数组与缺字段都视为叶子）；展开模型接入后
     // getRowModel() 返回「父行 + 可见子行」的扁平序列，行带 depth/toggleExpanded
     getSubRows: (originalRow) => {
+      // warn/strict 模式下主键无效时禁用树形：子行不进入 row model，
+      // 避免兜底 id 相撞；fallback 模式保持原有子行渲染。
+      if (tree && treeMode !== "fallback" && !treeUsable.value) return [];
       const children = (originalRow as DataRecord)[childrenKey];
       return Array.isArray(children) ? children : [];
     },
@@ -388,7 +509,7 @@ export function useTableRender<T extends DataRecord>(
         pageSize: validPageSize(controlledPageSize()),
       },
       // defaultExpandAll：true = 全部展开；否则全收起（TanStack expanded 空对象）
-      expanded: tree?.defaultExpandAll === true ? true : {},
+      expanded: tree?.defaultExpandAll === true && treeUsable.value ? true : {},
     },
     // 自动归位由库内接管（rows watcher），避免与 clamp 双写者竞态
     autoResetPageIndex: false,
@@ -424,6 +545,11 @@ export function useTableRender<T extends DataRecord>(
   // 需先备好窗口索引，setSelection 才能解析到完整行对象
   syncRowsState();
 
+  // 树形从禁用恢复时重置展开态，避免旧 id 的展开记录串到新数据
+  watch(treeUsable, (usable) => {
+    if (usable) table.resetExpanded();
+  });
+
   watch(
     () => table.atoms.pagination.get(),
     (pagination) => {
@@ -458,10 +584,12 @@ export function useTableRender<T extends DataRecord>(
       warn("data 必须是数组，已按空表处理。");
     }
     // 复制出新引用：就地修改同一个普通数组时 shallowRef 不会触发，行模型会停留在旧快照
-    rows.value = Array.isArray(data) ? [...data] : [];
+    const nextRows = Array.isArray(data) ? [...data] : [];
+    applyRows(nextRows);
     if (!serverMode) {
-      const expandAll = tree?.defaultExpandAll === true && tree.paginateExpandedRows !== false;
-      page.total = initialRowCount(rows.value, childrenKey, expandAll);
+      const expandAll =
+        tree?.defaultExpandAll === true && tree.paginateExpandedRows !== false && treeUsable.value;
+      page.total = initialRowCount(nextRows, childrenKey, expandAll);
     }
   }
 
@@ -549,7 +677,7 @@ export function useTableRender<T extends DataRecord>(
       const targetIndex = all.indexOf(target);
       // 下移插在目标之后、上移插在目标之前（与页内 splice 语义一致）
       all.splice(from < to ? targetIndex + 1 : targetIndex, 0, record);
-      rows.value = all;
+      applyRows(all);
     }
     return { from, to, record, rows: next };
   }
@@ -575,7 +703,7 @@ export function useTableRender<T extends DataRecord>(
         sort: sort.value,
         update: (data, total) => {
           if (id !== requestId) return;
-          rows.value = Array.isArray(data) ? data : [];
+          applyRows(Array.isArray(data) ? data : []);
           // total 缺省时保留旧值；只有拿到 total 才视为总页数已知（可钳制）
           if (typeof total === "number") {
             page.total = total;
@@ -727,6 +855,9 @@ export function useTableRender<T extends DataRecord>(
     if (selectionConfig && !rowKey.value) {
       warn("rowSelection 需要有效的 rowKey 字段，已禁用行选择。");
     }
+    if (tree && treeMode !== "fallback" && !rowKey.value) {
+      failTreeRowKey(makeTreeRowKeyError(rowKey.value, "invalid-row-key", 0, []));
+    }
   });
 
   function reload(resetPage = false) {
@@ -787,6 +918,8 @@ export function useTableRender<T extends DataRecord>(
    */
   function setRowKey(key: string | undefined) {
     if (rowKey.value === key) return;
+    // 先用候选 key 校验：strict DEV 抛错时 rowKey 尚未落值，避免半更新
+    validateTreeRowKeys(rows.value, key, false);
     rowKey.value = key;
     // 幂等重置：重复告警按新 rowKey 重新计签，两个行 Map 作废后按新口径重建
     reportedDuplicateSignature = undefined;
@@ -854,6 +987,8 @@ export function useTableRender<T extends DataRecord>(
     virtual: options.virtual,
     height: options.height,
     tree,
+    treeUsable: readonly(treeUsable),
+    treeError,
     draggable: draggableConfig,
     reorderRows,
     // 列显隐：统一投影 + 动作 + 重置基准

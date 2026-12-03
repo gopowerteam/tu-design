@@ -31,7 +31,7 @@ const table = defineTable<LogEntry>({
   height: 400,
   rowSelection: "checkbox",
   columns: [
-    { key: "seq", title: "序号", width: 120, fixed: "left" },
+    { key: "seq", title: "序号", width: 120, fixed: "left", sortable: true },
     {
       key: "level",
       title: "级别",
@@ -54,7 +54,7 @@ const table = defineTable<LogEntry>({
   <div class="w-full space-y-3">
     <p class="text-muted-foreground text-xs">
       10 000 行静态数据（pageSize 10000，容器高 400px）：表体按视口窗口渲染，
-      滚动流畅、行选择与固定列照常工作。
+      滚动流畅、排序、行选择与固定列照常工作。
     </p>
     <TTableRender :definition="table" row-key="id" />
   </div>
