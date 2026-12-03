@@ -10,6 +10,7 @@ import TableRender from "./TableRender.vue";
 import TablePagination from "./TablePagination.vue";
 import type { ColumnRenders } from "./column-renders";
 import type {
+  DuplicateRowKeyPayload,
   SortableOptions,
   TableColumnOptions,
   TableLoadParams,
@@ -2802,5 +2803,95 @@ describe("TableRender rowKey 告警与行身份（rowKey 重构）", () => {
     def().reload();
     await flushPromises();
     expect(def().selectedKeys.value.size).toBe(0);
+  });
+
+  it("K：扁平重复 rowKey → onDuplicateRowKey 收到载荷且只触发一次", async () => {
+    const onDuplicateRowKey = vi.fn();
+    const duplicated = [
+      { id: 1, name: "重复A", age: 1 },
+      { id: 1, name: "重复B", age: 2 },
+    ];
+    makeTableRender({ data: duplicated, onDuplicateRowKey });
+    await flushPromises();
+
+    expect(onDuplicateRowKey).toHaveBeenCalledTimes(1);
+    expect(onDuplicateRowKey.mock.calls[0]![0] as DuplicateRowKeyPayload).toEqual({
+      rowKey: "id",
+      duplicates: ["1"],
+      count: 1,
+    });
+  });
+
+  it("L：重复消失后重置签名，新的重复集再次触发回调", async () => {
+    const data = ref([
+      { id: 1, name: "重复A", age: 1 },
+      { id: 1, name: "重复B", age: 2 },
+    ]);
+    const onDuplicateRowKey = vi.fn();
+    makeTableRender({ data, onDuplicateRowKey });
+    await flushPromises();
+    expect(onDuplicateRowKey).toHaveBeenCalledTimes(1);
+
+    data.value = [
+      { id: 2, name: "唯一A", age: 1 },
+      { id: 3, name: "唯一B", age: 2 },
+    ];
+    await flushPromises();
+    expect(onDuplicateRowKey).toHaveBeenCalledTimes(1);
+
+    data.value = [
+      { id: 4, name: "新重复A", age: 1 },
+      { id: 4, name: "新重复B", age: 2 },
+    ];
+    await flushPromises();
+    expect(onDuplicateRowKey).toHaveBeenCalledTimes(2);
+  });
+
+  it("M：回调抛错不影响加载，DEV 下额外 console.error", async () => {
+    const onDuplicateRowKey = vi.fn(() => {
+      throw new Error("callback boom");
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    makeTableRender({
+      data: [
+        { id: 1, name: "重复A", age: 1 },
+        { id: 1, name: "重复B", age: 2 },
+      ],
+      onDuplicateRowKey,
+    });
+    await flushPromises();
+
+    expect(onDuplicateRowKey).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(
+      "[tu-design] <TableRender> onDuplicateRowKey 回调执行失败：",
+      expect.any(Error),
+    );
+  });
+
+  it("N：树形重复 rowKey → 回调与 tree-disabled 同时触发，样本上限 20", async () => {
+    const onDuplicateRowKey = vi.fn();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const duplicated = Array.from({ length: 50 }, (_, index) => ({
+      id: (index % 25) + 1,
+      name: `节点${index}`,
+      age: 1,
+    }));
+    const { wrapper, def } = makeTableRender({
+      data: duplicated,
+      pageSize: 100,
+      tree: { rowKeyMode: "warn" },
+      onDuplicateRowKey,
+    });
+    await flushPromises();
+
+    expect(onDuplicateRowKey).toHaveBeenCalledTimes(1);
+    const payload = onDuplicateRowKey.mock.calls[0]![0] as DuplicateRowKeyPayload;
+    expect(payload.rowKey).toBe("id");
+    expect(payload.count).toBe(25);
+    expect(payload.duplicates).toHaveLength(20);
+    expect(def().treeError?.value?.reason).toBe("duplicate-row-key");
+    expect(def().treeError?.value?.duplicates).toHaveLength(20);
+    expect(wrapper.findComponent(TableRender).emitted("tree-disabled")).toHaveLength(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("重复值"));
   });
 });

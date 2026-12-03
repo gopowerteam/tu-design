@@ -20,6 +20,8 @@ export { useTableRender } from "./useTableRender";
 export type {
   DataRecord,
   DefineTableOptions,
+  DuplicateRowKeyPayload,
+  OnDuplicateRowKey,
   PageableOptions,
   SortableOptions,
   TableColumnGroupOptions,

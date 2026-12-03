@@ -46,10 +46,24 @@ describe("scanRows", () => {
     { id: 2, name: "b" },
   ];
 
-  it("withIndex + withDuplicates 双关：空 Map + 空数组", () => {
-    const result = scanRows(rows, "id", "children", { withIndex: false, withDuplicates: false });
+  it("三项全关：零遍历，空 Map + 空数组 + missing 0", () => {
+    let reads = 0;
+    const spyRows = [
+      {
+        get id() {
+          reads++;
+          return 1;
+        },
+      },
+    ];
+    const result = scanRows(spyRows, "id", "children", {
+      withIndex: false,
+      withDuplicates: false,
+    });
+    expect(reads).toBe(0);
     expect(result.index.size).toBe(0);
     expect(result.duplicates).toEqual([]);
+    expect(result.missing).toBe(0);
   });
 
   it("仅 withIndex：建立索引但不查重", () => {
@@ -172,9 +186,21 @@ describe("scanRows", () => {
       { id: 1, name: "p", children: [{ name: "c1" }, { id: "   ", name: "c2" }, { id: 2 }] },
       { id: null, name: "root-missing" },
     ];
-    const result = scanRows(tree, "id", "children", { withIndex: true, withDuplicates: true });
+    const result = scanRows(tree, "id", "children", {
+      withIndex: true,
+      withDuplicates: true,
+      withMissing: true,
+    });
     expect(result.missing).toBe(3);
     expect([...result.index.keys()]).toEqual(["1", "2"]);
     expect(result.duplicates).toEqual([]);
+  });
+
+  it("withMissing 默认关闭：只建索引时不计缺失", () => {
+    const result = scanRows([{ id: 1 }, {}], "id", "children", {
+      withIndex: true,
+      withDuplicates: false,
+    });
+    expect(result.missing).toBe(0);
   });
 });

@@ -6,6 +6,7 @@ import { useTable } from "@tanstack/vue-table";
 import { TABLE_FEATURES, type TableRenderFeatures } from "./constants";
 import type {
   DataRecord,
+  DuplicateRowKeyPayload,
   SortableOptions,
   TableDraggableOptions,
   TableDragSortPayload,
@@ -270,6 +271,10 @@ export function useTableRender<T extends DataRecord>(
   const treeError = ref<TreeRowKeyError | undefined>(undefined);
   /** 树形错误签名：同批错误不重复打印（strict 仍每次抛错） */
   let treeErrorSignature: string | undefined;
+  /** 单次扫描缓存：applyRows 先算，rows watcher 的 syncRowsState 直接复用 */
+  let pendingScan:
+    | { rows: readonly T[]; key: string | undefined; result: ScanResult<T> }
+    | undefined;
   /** 受控选择状态：单一真相源，onRowSelectionChange 只通知不落盘（避免 setRowSelection 回环） */
   const rowSelectionState = ref<RowSelectionState>({});
 
@@ -314,21 +319,59 @@ export function useTableRender<T extends DataRecord>(
   }
 
   /**
-   * 重复 id 上报（DEV 门控 + 重复集签名去重）
-   * @param duplicates - 当前数据窗口内的重复 id（批内去重、首次发现序）
+   * 当前扫描需求：选择索引 / 查重 / 树形缺失计数合并为一次 DFS
+   * @param rowsToScan - 待扫描数据窗口
+   * @param key - rowKey 字段名
+   * @returns 扫描结果（各开关关闭时为空结果）
    */
-  function reportDuplicates(duplicates: string[]) {
-    if (!import.meta.env.DEV || duplicates.length === 0) return;
-    const signature = JSON.stringify(duplicates);
+  function scanForState(rowsToScan: readonly T[], key: string | undefined): ScanResult<T> {
+    const withIndex = !!(selectionConfig && key);
+    const withDuplicates =
+      import.meta.env.DEV ||
+      !!options.onDuplicateRowKey ||
+      (tree !== undefined && treeMode !== "fallback");
+    const withMissing = tree !== undefined && treeMode !== "fallback";
+    return scanRows(rowsToScan, key, childrenKey, { withIndex, withDuplicates, withMissing });
+  }
+
+  /**
+   * 重复 id 上报：DEV 告警与生产回调共用同一查重结果
+   * @param duplicates - 当前数据窗口内的重复 id（批内去重、首次发现序）
+   * @param warnDev - 是否在 DEV 打印 console.warn（树形严格模式由 tree-disabled 统一上报）
+   */
+  function reportDuplicates(duplicates: string[], warnDev = true) {
+    if (duplicates.length === 0) {
+      reportedDuplicateSignature = undefined;
+      return;
+    }
+    const key = rowKey.value ?? "";
+    const sample = duplicates.slice(0, 20);
+    const signature = `${key}:${duplicates.length}:${JSON.stringify(sample)}`;
     if (signature === reportedDuplicateSignature) return;
     reportedDuplicateSignature = signature;
-    const sample = duplicates
-      .slice(0, 3)
-      .map((id) => `"${id}"`)
-      .join("、");
-    warn(
-      `rowKey "${rowKey.value}" 存在重复值（${duplicates.length} 条，例如 ${sample}），行标识与行选择以后出现的记录为准。`,
-    );
+    if (warnDev && import.meta.env.DEV) {
+      const preview = duplicates
+        .slice(0, 3)
+        .map((id) => `"${id}"`)
+        .join("、");
+      warn(
+        `rowKey "${key}" 存在重复值（${duplicates.length} 条，例如 ${preview}），行标识与行选择以后出现的记录为准。`,
+      );
+    }
+    const callback = options.onDuplicateRowKey;
+    if (!callback) return;
+    const payload: DuplicateRowKeyPayload = {
+      rowKey: key,
+      duplicates: sample,
+      count: duplicates.length,
+    };
+    try {
+      callback(payload);
+    } catch (error) {
+      if (import.meta.env.DEV) {
+        console.error("[tu-design] <TableRender> onDuplicateRowKey 回调执行失败：", error);
+      }
+    }
   }
 
   /**
@@ -359,7 +402,7 @@ export function useTableRender<T extends DataRecord>(
     return {
       reason,
       missing,
-      duplicates,
+      duplicates: duplicates.slice(0, 20),
       message: `tree 已启用，但${details.join("；")}，树形已禁用（仅渲染顶层行）。`,
     };
   }
@@ -373,7 +416,7 @@ export function useTableRender<T extends DataRecord>(
     treeError.value = error;
     if (!import.meta.env.DEV) return;
     if (treeMode === "strict") throw new Error(`[tu-design] <TableRender> ${error.message}`);
-    const signature = `${error.reason}:${error.missing}:${error.duplicates.join(",")}`;
+    const signature = `${error.reason}:${error.missing}:${error.duplicates.slice(0, 20).join(",")}`;
     if (signature === treeErrorSignature) return;
     treeErrorSignature = signature;
     console.error(`[tu-design] <TableRender> ${error.message}`);
@@ -384,11 +427,13 @@ export function useTableRender<T extends DataRecord>(
    * @param nextRows - 即将写入的数据窗口
    * @param key - 候选 rowKey（setRowKey 可在赋值前校验）
    * @param allowPending - rowKey 尚未回填时是否允许跳过（聚合式构造期）
+   * @param scan - 已计算的扫描结果（applyRows / setRowKey 复用，避免二次 DFS）
    */
   function validateTreeRowKeys(
     nextRows: readonly T[],
     key: string | undefined = rowKey.value,
     allowPending = true,
+    scan?: ScanResult<T>,
   ): void {
     if (!tree || treeMode === "fallback") {
       treeUsable.value = true;
@@ -401,10 +446,7 @@ export function useTableRender<T extends DataRecord>(
       failTreeRowKey(makeTreeRowKeyError(key, "invalid-row-key", 0, []));
       return;
     }
-    const { missing, duplicates } = scanRows(nextRows, key, childrenKey, {
-      withIndex: false,
-      withDuplicates: true,
-    });
+    const { missing, duplicates } = scan ?? scanForState(nextRows, key);
     if (missing > 0 || duplicates.length > 0) {
       failTreeRowKey(
         makeTreeRowKeyError(
@@ -422,31 +464,39 @@ export function useTableRender<T extends DataRecord>(
   }
 
   /**
-   * 写入数据窗口：先校验树形主键，再落 rows
+   * 写入数据窗口：先计算一次扫描并校验树形主键，再落 rows
    * @param nextRows - 新的数据窗口
    */
   function applyRows(nextRows: T[]): void {
-    validateTreeRowKeys(nextRows);
+    pendingScan = undefined;
+    const scan = scanForState(nextRows, rowKey.value);
+    validateTreeRowKeys(nextRows, rowKey.value, true, scan);
+    pendingScan = { rows: nextRows, key: rowKey.value, result: scan };
     rows.value = nextRows;
   }
 
   /**
-   * 数据窗口扫描：一次 DFS 双消费（窗口索引 + 批内查重）
+   * 数据窗口扫描：消费 applyRows 的缓存，一次 DFS 同时服务索引/查重/缺失计数
    *
-   * 索引仅在启用行选择且 rowKey 就绪时维护（未启用选择零开销）；查重只在 DEV 生效。
+   * 索引仅在启用行选择且 rowKey 就绪时维护；查重按 DEV / 回调 / 树形严格模式启用。
    */
   function syncRowsState() {
-    const withIndex = !!(selectionConfig && rowKey.value);
-    const { index, duplicates }: ScanResult<T> = scanRows(rows.value, rowKey.value, childrenKey, {
-      withIndex,
-      withDuplicates: import.meta.env.DEV,
-    });
+    const key = rowKey.value;
+    let scan: ScanResult<T>;
+    if (pendingScan && pendingScan.rows === rows.value && pendingScan.key === key) {
+      scan = pendingScan.result;
+      pendingScan = undefined;
+    } else {
+      pendingScan = undefined;
+      scan = scanForState(rows.value, key);
+    }
+    const withIndex = !!(selectionConfig && key);
     if (withIndex) {
-      windowIndex = index;
+      windowIndex = scan.index;
       if (selectedKeys.value.size > 0) rebuildSelectionProjection();
     }
     // 严格树形模式下重复值由树形校验统一上报，避免同批错误打印两次
-    if (!tree || treeMode === "fallback") reportDuplicates(duplicates);
+    reportDuplicates(scan.duplicates, !tree || treeMode === "fallback");
   }
 
   /**
@@ -918,13 +968,15 @@ export function useTableRender<T extends DataRecord>(
    */
   function setRowKey(key: string | undefined) {
     if (rowKey.value === key) return;
-    // 先用候选 key 校验：strict DEV 抛错时 rowKey 尚未落值，避免半更新
-    validateTreeRowKeys(rows.value, key, false);
+    // 先用候选 key 计算并校验：strict DEV 抛错时 rowKey 尚未落值，避免半更新
+    const scan = scanForState(rows.value, key);
+    validateTreeRowKeys(rows.value, key, false, scan);
     rowKey.value = key;
     // 幂等重置：重复告警按新 rowKey 重新计签，两个行 Map 作废后按新口径重建
     reportedDuplicateSignature = undefined;
     windowIndex = new Map();
     selectedRows = new Map();
+    pendingScan = { rows: rows.value, key, result: scan };
     syncRowsState();
   }
 

@@ -38,6 +38,7 @@ import type {
   TableLoadParams,
   TableRenderDefinition,
   TableSelectionOptions,
+  OnDuplicateRowKey,
   TreeOptions,
   TreeRowKeyError,
 } from "./types";
@@ -52,6 +53,8 @@ const props = defineProps({
   definition: { type: Object as PropType<TableRenderDefinition<any>> },
   /** 数据主键（树形默认严格校验；记录缺字段时按 tree.rowKeyMode 兜底或禁用树形） */
   rowKey: { type: String, required: true },
+  /** 重复 rowKey 回调（拆分式直接传；聚合式请在 defineTable 配置） */
+  onDuplicateRowKey: { type: Function as PropType<OnDuplicateRowKey> },
   /** 拆分式：与 definition 二选一，definition 优先（支持分组列节点；列泛型不约束记录形态） */
   columns: { type: Array as PropType<TableColumnNode<any>[]> },
   onLoad: {
@@ -221,6 +224,7 @@ const instance: TableRenderDefinition<any> =
     autoResetPageIndex: () => props.autoResetPageIndex,
     error: () => props.error,
     rowKey: props.rowKey,
+    onDuplicateRowKey: props.onDuplicateRowKey,
     rowSelection: props.rowSelection,
     search: props.search,
     virtual: props.virtual,

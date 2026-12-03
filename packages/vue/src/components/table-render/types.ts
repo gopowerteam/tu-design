@@ -157,6 +157,12 @@ export interface DefineTableOptions<T extends DataRecord = DataRecord> {
   /** 行主键字段；rowSelection 启用且此值无效时禁用选择 */
   rowKey?: string;
   /**
+   * 重复 rowKey 回调（所有环境生效）：当前数据窗口存在重复行主键时触发，
+   * 与 DEV 告警共用同一查重结果；同签名只触发一次，rowKey 变化或重复消失后重置。
+   * 回调抛错不会影响加载（DEV 下额外 console.error）。
+   */
+  onDuplicateRowKey?: OnDuplicateRowKey;
+  /**
    * 搜索表单（defineForm 返回值）：仅服务端模式生效，每次 onLoad 的 form 参数
    * 携带 `search.form.state.values` 当前值。静态模式传入时 DEV 警告并忽略。
    * 泛型为 any：FormRenderDefinition 对 T 不变（FormRenderItem.key 字面量收窄），
@@ -219,6 +225,19 @@ export interface TableDragSortPayload<T extends DataRecord = DataRecord> {
   record: T;
   rows: T[];
 }
+
+/** 重复 rowKey 回调载荷（不含行对象，避免把业务数据带出组件） */
+export interface DuplicateRowKeyPayload {
+  /** 当前 rowKey 字段名；未配置时为空串 */
+  rowKey: string;
+  /** 去重后的重复 id 样本（最多 20 个，保持首次发现序） */
+  duplicates: string[];
+  /** 当前数据窗口内重复 id 总数（去重后） */
+  count: number;
+}
+
+/** 重复 rowKey 回调：所有环境生效，供生产监控/告警接入 */
+export type OnDuplicateRowKey = (payload: DuplicateRowKeyPayload) => void;
 
 /** 树形行主键策略 */
 export type TreeRowKeyMode = "fallback" | "warn" | "strict";
