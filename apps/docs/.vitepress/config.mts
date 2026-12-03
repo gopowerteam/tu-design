@@ -197,6 +197,10 @@ export default defineConfig({
               link: "/components/avatar-group",
             },
             { text: "徽章 <span class='sidebar-en'>Badge</span>", link: "/components/badge" },
+            {
+              text: "面包屑 <span class='sidebar-en'>Breadcrumb</span>",
+              link: "/components/breadcrumb",
+            },
             { text: "按钮 <span class='sidebar-en'>Button</span>", link: "/components/button" },
             { text: "日历 <span class='sidebar-en'>Calendar</span>", link: "/components/calendar" },
             { text: "卡片 <span class='sidebar-en'>Card</span>", link: "/components/card" },

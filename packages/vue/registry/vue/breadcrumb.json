@@ -1,0 +1,28 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "breadcrumb",
+  "version": "0.5.20",
+  "type": "registry:ui",
+  "description": "面包屑导航，展示层级路径：items 数据驱动，携带 value 的项渲染为可点击按钮（select 事件），缺省项为当前页（aria-current=\"page\"），项间以 ChevronRight 图标分隔（aria-hidden）。",
+  "registryDependencies": ["icon-shared", "utils"],
+  "files": [
+    {
+      "path": "breadcrumb/Breadcrumb.vue",
+      "type": "registry:component",
+      "target": "components/ui/breadcrumb/Breadcrumb.vue",
+      "content": "<script setup lang=\"ts\">\nimport { cn } from \"@/lib/utils\";\nimport ChevronIcon from \"../icon-shared/ChevronIcon.vue\";\nimport type { BreadcrumbItem } from \"./types\";\n\ninterface Props {\n  /** 面包屑项序列，渲染顺序即数组顺序；无 value 的项渲染为当前页（约定置于末位） */\n  items: BreadcrumbItem[];\n  /** nav 元素的 aria-label */\n  ariaLabel?: string;\n  class?: string;\n}\n\nconst props = withDefaults(defineProps<Props>(), { ariaLabel: \"Breadcrumb\" });\n\nconst emit = defineEmits<{\n  /** 可点击项被点击；载荷为该项的 value 与原始项对象 */\n  select: [value: string, item: BreadcrumbItem];\n}>();\n</script>\n\n<template>\n  <nav :aria-label=\"props.ariaLabel\" :class=\"cn('flex', props.class)\">\n    <ol\n      class=\"text-muted-foreground flex flex-wrap items-center gap-1.5 break-words text-sm sm:gap-2\"\n    >\n      <template v-for=\"(item, index) in props.items\" :key=\"item.value ?? index\">\n        <li v-if=\"index > 0\" aria-hidden=\"true\" class=\"text-muted-foreground/70\">\n          <ChevronIcon class=\"size-3.5\" />\n        </li>\n        <li class=\"inline-flex items-center\">\n          <button\n            v-if=\"item.value !== undefined\"\n            type=\"button\"\n            class=\"focus-visible:ring-ring/50 hover:text-foreground cursor-pointer rounded-sm transition-colors focus-visible:outline-none focus-visible:ring-[3px] disabled:pointer-events-none disabled:opacity-50\"\n            :disabled=\"item.disabled === true\"\n            @click=\"emit('select', item.value, item)\"\n          >\n            {{ item.label }}\n          </button>\n          <span v-else aria-current=\"page\" class=\"text-foreground font-normal\">\n            {{ item.label }}\n          </span>\n        </li>\n      </template>\n    </ol>\n  </nav>\n</template>\n"
+    },
+    {
+      "path": "breadcrumb/index.ts",
+      "type": "registry:lib",
+      "target": "components/ui/breadcrumb/index.ts",
+      "content": "export { default as Breadcrumb } from \"./Breadcrumb.vue\";\nexport type { BreadcrumbItem } from \"./types\";\n"
+    },
+    {
+      "path": "breadcrumb/types.ts",
+      "type": "registry:lib",
+      "target": "components/ui/breadcrumb/types.ts",
+      "content": "/** 面包屑项 */\nexport interface BreadcrumbItem {\n  /** 显示文本 */\n  label: string;\n  /** 点击时经 select 事件抛出的值；携带即为可点击项，缺省渲染为当前页（aria-current=\"page\"） */\n  value?: string;\n  /** 置灰不可点击（仅携带 value 的项生效） */\n  disabled?: boolean;\n}\n"
+    }
+  ]
+}

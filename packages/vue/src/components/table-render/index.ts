@@ -1,7 +1,10 @@
+export { default as TableDrillDown } from "./TableDrillDown.vue";
 export { default as TablePagination } from "./TablePagination.vue";
 export { default as TableRender } from "./TableRender.vue";
 export { columnRenders } from "./column-renders";
 export { PAGE_TABLE_FILL_KEY } from "./constants";
+export type { DrillPathContext, TableDrillLevel, TableDrillTableProps } from "./drill-down";
+export { TABLE_DRILL_DEFAULT_MAX_DEPTH } from "./drill-down";
 export type {
   ColumnRenderContext,
   ColumnRenders,

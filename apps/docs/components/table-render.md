@@ -720,6 +720,65 @@ const table = defineTable<Dept>({
 | 重复 `rowKey` 仅 DEV 告警，树形继续       | 树形禁用；`strict` 在 DEV 直接抛错                                                | 为所有节点补唯一 `rowKey`                  |
 | 索引兜底 id 可能相撞                      | 严格模式下不产生树形兜底 id                                                       | 仍建议补唯一 `rowKey`，`fallback` 仅作兼容 |
 
+## 导航式下钻（TableDrillDown）
+
+`<TTableDrillDown>` 提供**导航式下钻**：点击行进入下一层独立表格视图，经面包屑 / 返回按钮回退。容器内部维护层级栈，**每层一个独立表格实例**（拆分式装配），列配置逐层独立、数据经各自 `onLoad` 服务端逐层取数。
+
+与树形数据（`tree`，行内展开）的选型：
+
+| 维度     | 树形展开 `tree`            | 导航式下钻 `TableDrillDown`                     |
+| -------- | -------------------------- | ----------------------------------------------- |
+| 数据形态 | 嵌套 children 一次性在前端 | 服务端逐层取数（汇总 → 明细）                   |
+| 层级视图 | 同一份列配置，行内缩进     | 每层独立列配置（父级汇总列 vs 子级明细列）      |
+| 返回语义 | 收起即回                   | 返回后上一层分页/排序/选中/滚动位置**原样保留** |
+| 适用场景 | 层级浅、数据量小           | 数据量大、逐层加载、层间列差异大                |
+
+### 基础用法
+
+<DemoPreview file="table-render/DrillDownDemo.vue" />
+
+### `TableDrillLevel` 层装配
+
+| 字段       | 类型                                                                                    | 说明                                                                       |
+| ---------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `title`    | `string \| ((record: T \| undefined) => string)`                                        | 面包屑标题；函数形态收到触发本层的行记录（根层为 `undefined`，请用字符串） |
+| `columns`  | `TableColumnNode<T>[]`                                                                  | 本层列配置（每层独立，支持分组列节点）                                     |
+| `rowKey`   | `string`（必填）                                                                        | 行主键字段，语义同拆分式 `rowKey` prop                                     |
+| `onLoad`   | `(params: TableLoadParams<T> & { parent: T \| undefined }) => void \| Promise<unknown>` | 服务端逐层取数；`parent` 为触发本层的行记录（根层 `undefined`）            |
+| `pageSize` | `number`                                                                                | 每页条数（缺省走 TableRender 默认 10）                                     |
+
+### Props
+
+| Prop           | 类型                                                                                          | 默认值      | 说明                                                             |
+| -------------- | --------------------------------------------------------------------------------------------- | ----------- | ---------------------------------------------------------------- |
+| `root`         | `TableDrillLevel<T>`                                                                          | —（必填）   | 根层装配（depth 0）                                              |
+| `resolveLevel` | `(record: T, ctx: DrillPathContext<T>) => TableDrillLevel<T> \| undefined`                    | —（必填）   | 行点击时解析下一层装配；返回 `undefined` = 该行不可下钻          |
+| `maxDepth`     | `number`                                                                                      | `5`         | 最大深度（含根层）保险丝；超出拒绝下钻并 DEV 告警一次            |
+| 展示层透传     | `striped` / `bordered` / `singleLine` / `showSearch` / `fillHeight` / `virtual` / `height` 等 | `undefined` | 原样透传给每层 TableRender（未传保持 `undefined`，取组件默认值） |
+
+`DrillPathContext`：`{ depth: number; record: T | undefined; path: T[] }`——`depth` 为目标层深度（0 = 根层）、`record` 为触发目标层的行记录、`path` 为根到目标层的触发记录路径（含 `record`）。
+
+### Events
+
+| 事件         | 载荷                                 | 说明                                                        |
+| ------------ | ------------------------------------ | ----------------------------------------------------------- |
+| `drill`      | `(record: T, ctx: DrillPathContext)` | 进入下一层（`resolveLevel` 命中后触发）                     |
+| `drill-back` | `(ctx: DrillPathContext)`            | 返回某层（面包屑跳层 / 返回按钮），ctx 为返回后当前层上下文 |
+
+### 关键语义
+
+- **状态保持**：已访问层的表格实例不卸载（非顶层 `visibility: hidden` 叠放，不占布局流、不参与绘制），返回时分页 / 排序 / 选中 / 列显隐 / 滚动位置免费恢复；
+- **触发方式**：容器接管当前层 `row-click` 做下钻判定（行内按钮、选择列已由 TableRender 阻断冒泡，不误触）；`row-click` 不再对外转发；
+- **装配定版**：每层装配（columns / onLoad / rowKey）在其挂载（即 `resolveLevel` 返回）时定版，不支持运行时切换；
+- **autoLoad**：每层 mount 后自动首载（服务端模式默认行为），各层 loading / error 投影相互独立；
+- **深度限制**：`maxDepth` 为防 `resolveLevel` 无限递归的保险丝，超深返回 + DEV 告警（一次性），不静默截断。
+
+### 已知限制
+
+- 仅支持服务端逐层取数（每层必须配 `onLoad`），静态 `data` 模式不在支持面内；
+- 下钻触发只有整行点击（编程式 `drill(record)` API 与列内链接触发暂未开放）；
+- 不转发各层的 `row-click` / `selection-change` 等事件（业务如需感知，经 `drill` / `drill-back` 与自身数据层协作）。
+
 ## 行拖拽排序
 
 `draggable: true`（或对象配置）开启行拖拽排序：表体新增**把手列**（grip 图标，紧随选择列），仅把手可起拖（整行不可拖，不与 `row-click`/文本选择/单元格按钮冲突），**仅当前页内**拖拽。底层为原生 HTML5 DnD，零第三方依赖；不支持触屏（桌面管理后台场景）。

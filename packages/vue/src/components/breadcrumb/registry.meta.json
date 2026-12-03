@@ -1,0 +1,4 @@
+{
+  "description": "面包屑导航，展示层级路径：items 数据驱动，携带 value 的项渲染为可点击按钮（select 事件），缺省项为当前页（aria-current=\"page\"），项间以 ChevronRight 图标分隔（aria-hidden）。",
+  "registryDependencies": ["icon-shared", "utils"]
+}
