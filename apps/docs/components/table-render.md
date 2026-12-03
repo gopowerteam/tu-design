@@ -467,13 +467,47 @@ watch(
 
 ### rowKey 重复告警
 
-行标识与行选择以 `rowKey` 为准，重复值会让两行争用同一身份。DEV 下按**单批（单次数据窗口）**查重：
+行标识与行选择以 `rowKey` 为准，重复值会让两行争用同一身份。按**单批（单次数据窗口）**查重：
 
 - 只在同一批数据内比对重复（覆盖树形子行，递归 `childrenKey`），**不做跨批次/跨页比对**——服务端分页视野独立，跨加载比对必然误报
-- 同一重复集只上报一次（按重复集签名去重）：reload/翻页返回相同重复值时不刷屏，重复集变化才再次提示
-- 告警文案：`[tu-design] <TableRender> rowKey "id" 存在重复值（2 条，例如 "1"、"2"），行标识与行选择以后出现的记录为准。`（最多列举前 3 个）
-- 生产构建静默；未启用 `rowSelection` 时仍做批内查重（数据身份问题与选择无关）
+- 同一重复集只上报一次（按重复集签名去重）：reload/翻页返回相同重复值时不刷屏，重复集变化才再次提示；重复消失或 `rowKey` 变化后重置
+- DEV 告警文案：`[tu-design] <TableRender> rowKey "id" 存在重复值（2 条，例如 "1"、"2"），行标识与行选择以后出现的记录为准。`（最多列举前 3 个）
+- 生产环境默认静默；配置 `onDuplicateRowKey` 后**所有环境**都会收到回调，便于接 Sentry 等监控。载荷为 `{ rowKey, duplicates, count }`：`duplicates` 去重后最多 20 个样本，`count` 为重复 id 总数，不含行对象。回调抛错不会影响加载（DEV 下额外 `console.error`）
+- 未启用 `rowSelection` 时仍做批内查重（数据身份问题与选择无关）；树形严格模式下由 `tree-disabled` 统一上报，避免同批重复 DEV 警告
 - 缺 `rowKey` 字段的记录不参与查重，也不进入窗口索引（行选择场景下退化为桩对象）
+
+```ts
+const table = defineTable<Order>({
+  rowKey: "id",
+  onDuplicateRowKey: ({ rowKey, duplicates, count }) => {
+    // 所有环境生效；可接 Sentry / 埋点 / 业务提示
+    reportDataIssue({ rowKey, duplicates, count });
+  },
+  columns: [/* ... */],
+});
+```
+
+## 行扫描性能
+
+`scanRows` 是行选择索引、重复 rowKey 查重、树形缺失计数共用的单遍 DFS。未启用选择/查重/树形严格校验时直接返回，不做遍历；启用时按需创建 Map/Set，重复检测用 `Set` 判重，避免 `includes` 的 O(n·d) 退化。树形默认 `warn` 与选择同时启用时，`applyRows` 只扫描一次，`syncRowsState` 复用结果，不再二次 DFS。
+
+基准脚本：`packages/vue/scripts/bench-scan-rows.ts`（`cd packages/vue && vpx scripts/bench-scan-rows.ts`，不进入 CI）。本机 Node v24.18.0 / AMD Ryzen 5 PRO 4650G，取多次运行中位数：
+
+| 场景                              | 5k 扁平 | 50k 扁平 | 100k 扁平 | 1,010,100 节点树 |
+| --------------------------------- | ------: | -------: | --------: | ---------------: |
+| 三项全关（none）                  |  0.00ms |   0.00ms |    0.00ms |           0.00ms |
+| 仅索引（index）                   |  0.47ms |   6.56ms |   14.24ms |         340.90ms |
+| 仅查重（duplicates）              |  0.45ms |   6.44ms |   13.80ms |         340.06ms |
+| 索引 + 查重（both）               |  0.47ms |   7.19ms |   14.77ms |         353.55ms |
+| 树形严格（index + dup + missing） |       — |        — |         — |         343.90ms |
+
+最差重复集（100k 行、50k 对重复 id）的仅查重从优化前约 **2.87s** 降到约 **14.4ms**；100k 扁平 `both` 从约 **36.4ms** 降到约 **14.8ms**。
+
+结论：
+
+- 5k 行内各组合均低于 1ms；50k `both` 约 7.2ms、100k 约 14.8ms，超过 60fps 单帧 5ms 预算，建议服务端分页或减小单批数据量。
+- 1M 节点树仍约 344ms：当前实现会递归全部子行（含折叠后代），这是“折叠态 `setSelection` 仍能解析完整对象”的语义前提；若业务需要百万级树，需要另行评估“仅索引可见行”的产品语义，不在本次优化范围。
+- 基准数字随 Node/CPU 波动，文档只用于量级判断；回归请以脚本重跑结果为准。
 
 ## 固定列
 
@@ -673,7 +707,7 @@ const table = defineTable<Dept>({
 - **行主键严格校验（默认 `warn`）**：数据入口（`data` 变化 / `onLoad.update` / `reload` / `setRowKey`）先校验再写 rows；缺 key 或重复 key 时 `treeUsable=false`、`getSubRows` 返回空，只渲染顶层行，`defaultExpandAll` 不生效。DEV 用 `console.error` 报一次（按错误签名去重），生产静默禁用并触发 `tree-disabled`
 - **`fallback` 兼容模式**：根行 `index-N`，子行 `${父 id}.index-${子行父内序号}`；兜底 id 只在兜底命名空间内唯一，真实 rowKey 恰好同形时仍可能撞，且索引随数据顺序/翻页变化
 - **`strict` 开发期失败**：同样在数据入口校验，静态 `data` 链路在 DEV 下直接抛错且不写 rows，适合测试/CI 尽早暴露；服务端 `onLoad.update` 的校验错误会被 load 捕获为错误态（`error` 投影 + 错误占位），不会让组件崩溃。生产环境与 `warn` 一样禁用树形，不抛错
-- **`tree-disabled` 事件**：载荷 `{ reason, missing, duplicates, message }`；`reason` 为 `missing-row-key` / `duplicate-row-key` / `invalid-row-key`，可用于提示用户或上报监控
+- **`tree-disabled` 事件**：载荷 `{ reason, missing, duplicates, message }`；`duplicates` 最多 20 个样本，`reason` 为 `missing-row-key` / `duplicate-row-key` / `invalid-row-key`，可用于提示用户或上报监控
 - **配置防御**：`tree` 非对象或 `childrenKey` 非字符串时 DEV 警告并按普通表格渲染；`rowKeyMode` 非法时 DEV 警告并回退 `warn`
 - **升级注意**：树形首列此前随列 `align` 居中，现恒左对齐且标签起点右移 20px（含首层）；首列显式写的 `align` 对该列不再生效，需要居中观感的场景暂不支持
 - **不做**：父子级联勾选、受控 expanded（程序化展开/收起 API）、详情展开行（expandable detail row）、懒加载子树
@@ -1473,32 +1507,33 @@ function imagePreviewColumn(): TableColumnOptions<Product>["render"] {
 
 ### Props
 
-| prop                                                                                                                                                           | 类型                                  | 默认       | 说明                                                                                                                                                                   |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `definition`                                                                                                                                                   | `TableRenderDefinition`               | —          | 聚合式内核（优先于其余 props）                                                                                                                                         |
-| `rowKey`                                                                                                                                                       | `string`                              | **必填**   | 行主键字段名                                                                                                                                                           |
-| `columns`                                                                                                                                                      | `TableColumnOptions[]`                | —          | 拆分式列配置                                                                                                                                                           |
-| `onLoad`                                                                                                                                                       | 见上                                  | —          | 拆分式数据源                                                                                                                                                           |
-| `data`                                                                                                                                                         | `T[]`                                 | —          | 拆分式静态数据源                                                                                                                                                       |
-| `autoLoad`                                                                                                                                                     | `boolean`                             | `true`     | 同 config                                                                                                                                                              |
-| `pageSize` / `pageSizeOpts`                                                                                                                                    | `number` / `number[]`                 | 同 config  | 同 config；**仅初始值生效**，运行期调整用实例的 `setPageSize`                                                                                                          |
-| `resetPageOnPageSizeChange`                                                                                                                                    | `boolean`                             | `true`     | 改每页条数是否归位第 1 页；`false` 沿用 TanStack v9 保首行语义（拆分式）                                                                                               |
-| `autoResetPageIndex`                                                                                                                                           | `boolean`                             | `true`     | 静态模式数据引用变化是否归位第 1 页；`false` 时保持当前页、仅越界钳制（拆分式）                                                                                        |
-| `loading`                                                                                                                                                      | `boolean`                             | —          | 外部受控加载态，与内部 loading 取或                                                                                                                                    |
-| `error`                                                                                                                                                        | `Error`                               | —          | 外部错误态（与内部 onLoad 错误取并，内部优先）；静态模式可注入                                                                                                         |
-| `emptyText`                                                                                                                                                    | `string`                              | `暂无数据` | 空态文案（`#empty` 插槽优先）                                                                                                                                          |
-| `search`                                                                                                                                                       | `FormRenderDefinition`                | —          | 搜索表单（defineForm 返回值）；拆分式直接传，聚合式请在 defineTable 配置（definition 优先，同传 DEV 警告）                                                             |
-| `showSearch`                                                                                                                                                   | `boolean`                             | —          | `false` 关闭内置搜索区；数据链路不变（`onLoad` 的 `form` 仍携带表单值），`search` / `reset` 事件随之无触发源，见下方组合式布局节                                       |
-| `showPagination`                                                                                                                                               | `boolean`                             | —          | `false` 关闭内置分页条；缺省时单页自动隐藏不变，见下方组合式布局节                                                                                                     |
-| `columnSettingsPlacement`                                                                                                                                      | `"auto" \| "toolbar" \| "header"`     | `auto`     | 列设置入口位置：`auto`/`toolbar` = 顶栏文字链接（`auto ≡ toolbar`）；`header` = 表头叶子 ⋮（opt-in）                                                                   |
-| `contextMenu`                                                                                                                                                  | `boolean \| (ctx) => TableMenuItem[]` | `false`    | 右键命令菜单；`true` 用默认项（列设置…/重置列/显示全部列），函数返回业务项；默认关闭不挂 handler，协议见[右键命令菜单](#右键命令菜单)                                  |
-| `fillHeight`                                                                                                                                                   | `boolean`                             | —          | 填充模式：填满外部容器、内部滚动、表头 sticky 钉住；显式 prop > 布局 provide（key `tu-design:page-table-fill`）> `false`，见上方 [填充模式](#填充模式-fillheight) 节   |
-| `bordered`                                                                                                                                                     | `boolean`                             | `true`     | 表格外框；网格线由 `single-column` / `single-line` 独立控制（正交模型），见上方 [边框与条纹](#边框与条纹) 节                                                           |
-| `bottomBordered`                                                                                                                                               | `boolean`                             | `true`     | 表格底部边框（仅 `bordered: false` 时有意义）                                                                                                                          |
-| `singleColumn`                                                                                                                                                 | `boolean`                             | `false`    | `true` 不设定行的分割线（单元格无下边线）；表头底线保留                                                                                                                |
-| `singleLine`                                                                                                                                                   | `boolean`                             | `true`     | `true` 不设定列的分割线（单元格无右边线）；全网格配方 `:single-line="false"`                                                                                           |
-| `striped`                                                                                                                                                      | `boolean`                             | `false`    | 斑马线条纹（按当前页显示位次奇偶，排序/翻页后仍交替，虚拟滚动安全）                                                                                                    |
-| `rowSelection` / `virtual` / `height` / `tree` / `draggable` / `pageIndex` / `sort` / `selectedKeys` / `visibleKeys` / `defaultVisibleKeys` / `columnSettings` | 同 config                             | —          | 拆分式直传，语义见上方 `defineTable` 配置表与对应特性小节；`rowSelection` / `draggable` 仅拆分式生效——聚合式请在 `defineTable` 配置，同传时 definition 优先并 DEV 警告 |
+| prop                                                                                                                                                           | 类型                                        | 默认       | 说明                                                                                                                                                                   |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `definition`                                                                                                                                                   | `TableRenderDefinition`                     | —          | 聚合式内核（优先于其余 props）                                                                                                                                         |
+| `rowKey`                                                                                                                                                       | `string`                                    | **必填**   | 行主键字段名                                                                                                                                                           |
+| `onDuplicateRowKey`                                                                                                                                            | `(payload: DuplicateRowKeyPayload) => void` | —          | 重复 rowKey 回调（所有环境生效；拆分式直接传，聚合式请在 defineTable 配置）                                                                                            |
+| `columns`                                                                                                                                                      | `TableColumnOptions[]`                      | —          | 拆分式列配置                                                                                                                                                           |
+| `onLoad`                                                                                                                                                       | 见上                                        | —          | 拆分式数据源                                                                                                                                                           |
+| `data`                                                                                                                                                         | `T[]`                                       | —          | 拆分式静态数据源                                                                                                                                                       |
+| `autoLoad`                                                                                                                                                     | `boolean`                                   | `true`     | 同 config                                                                                                                                                              |
+| `pageSize` / `pageSizeOpts`                                                                                                                                    | `number` / `number[]`                       | 同 config  | 同 config；**仅初始值生效**，运行期调整用实例的 `setPageSize`                                                                                                          |
+| `resetPageOnPageSizeChange`                                                                                                                                    | `boolean`                                   | `true`     | 改每页条数是否归位第 1 页；`false` 沿用 TanStack v9 保首行语义（拆分式）                                                                                               |
+| `autoResetPageIndex`                                                                                                                                           | `boolean`                                   | `true`     | 静态模式数据引用变化是否归位第 1 页；`false` 时保持当前页、仅越界钳制（拆分式）                                                                                        |
+| `loading`                                                                                                                                                      | `boolean`                                   | —          | 外部受控加载态，与内部 loading 取或                                                                                                                                    |
+| `error`                                                                                                                                                        | `Error`                                     | —          | 外部错误态（与内部 onLoad 错误取并，内部优先）；静态模式可注入                                                                                                         |
+| `emptyText`                                                                                                                                                    | `string`                                    | `暂无数据` | 空态文案（`#empty` 插槽优先）                                                                                                                                          |
+| `search`                                                                                                                                                       | `FormRenderDefinition`                      | —          | 搜索表单（defineForm 返回值）；拆分式直接传，聚合式请在 defineTable 配置（definition 优先，同传 DEV 警告）                                                             |
+| `showSearch`                                                                                                                                                   | `boolean`                                   | —          | `false` 关闭内置搜索区；数据链路不变（`onLoad` 的 `form` 仍携带表单值），`search` / `reset` 事件随之无触发源，见下方组合式布局节                                       |
+| `showPagination`                                                                                                                                               | `boolean`                                   | —          | `false` 关闭内置分页条；缺省时单页自动隐藏不变，见下方组合式布局节                                                                                                     |
+| `columnSettingsPlacement`                                                                                                                                      | `"auto" \| "toolbar" \| "header"`           | `auto`     | 列设置入口位置：`auto`/`toolbar` = 顶栏文字链接（`auto ≡ toolbar`）；`header` = 表头叶子 ⋮（opt-in）                                                                   |
+| `contextMenu`                                                                                                                                                  | `boolean \| (ctx) => TableMenuItem[]`       | `false`    | 右键命令菜单；`true` 用默认项（列设置…/重置列/显示全部列），函数返回业务项；默认关闭不挂 handler，协议见[右键命令菜单](#右键命令菜单)                                  |
+| `fillHeight`                                                                                                                                                   | `boolean`                                   | —          | 填充模式：填满外部容器、内部滚动、表头 sticky 钉住；显式 prop > 布局 provide（key `tu-design:page-table-fill`）> `false`，见上方 [填充模式](#填充模式-fillheight) 节   |
+| `bordered`                                                                                                                                                     | `boolean`                                   | `true`     | 表格外框；网格线由 `single-column` / `single-line` 独立控制（正交模型），见上方 [边框与条纹](#边框与条纹) 节                                                           |
+| `bottomBordered`                                                                                                                                               | `boolean`                                   | `true`     | 表格底部边框（仅 `bordered: false` 时有意义）                                                                                                                          |
+| `singleColumn`                                                                                                                                                 | `boolean`                                   | `false`    | `true` 不设定行的分割线（单元格无下边线）；表头底线保留                                                                                                                |
+| `singleLine`                                                                                                                                                   | `boolean`                                   | `true`     | `true` 不设定列的分割线（单元格无右边线）；全网格配方 `:single-line="false"`                                                                                           |
+| `striped`                                                                                                                                                      | `boolean`                                   | `false`    | 斑马线条纹（按当前页显示位次奇偶，排序/翻页后仍交替，虚拟滚动安全）                                                                                                    |
+| `rowSelection` / `virtual` / `height` / `tree` / `draggable` / `pageIndex` / `sort` / `selectedKeys` / `visibleKeys` / `defaultVisibleKeys` / `columnSettings` | 同 config                                   | —          | 拆分式直传，语义见上方 `defineTable` 配置表与对应特性小节；`rowSelection` / `draggable` 仅拆分式生效——聚合式请在 `defineTable` 配置，同传时 definition 优先并 DEV 警告 |
 
 ### Events
 
@@ -1533,33 +1568,34 @@ function imagePreviewColumn(): TableColumnOptions<Product>["render"] {
 
 `defineTable` 是 `useTableRender` 的聚合别名（后者供「已有内核、动态切换数据源」的场景）。两者均须在组件 `setup` 中调用。
 
-| config 字段                  | 类型                                              | 默认             | 说明                                                                                                  |
-| ---------------------------- | ------------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------- |
-| `columns`                    | `TableColumnNode<T>[]`                            | —                | 列节点树：叶子列或分组（多级表头），任意层级；`key` 为取值字段                                        |
-| `data?`                      | `T[] \| Ref \| () => T[]`                         | —                | 静态模式数据源；ref/getter 自动跟随                                                                   |
-| `onLoad?`                    | `(params: TableLoadParams<T>) => void \| Promise` | —                | 服务端模式数据源；与 `data` 冲突时以此为准                                                            |
-| `autoLoad?`                  | `boolean`                                         | `true`           | 挂载后是否自动取数（仅服务端模式生效）                                                                |
-| `loading?`                   | `boolean \| Ref \| () => boolean`                 | —                | 受控加载态（与内部 load 取或）；静态模式异步取数用于骨架                                              |
-| `error?`                     | `Error \| Ref \| () => Error`                     | —                | 外部错误态（内部 onLoad 错误优先）；静态模式可注入                                                    |
-| `pageSize?`                  | `number`                                          | `10`             | 每页条数                                                                                              |
-| `pageSizeOpts?`              | `number[]`                                        | `[10,20,50,100]` | 每页条数下拉选项（当前 pageSize 不在其中时组件自动补齐）                                              |
-| `resetPageOnPageSizeChange?` | `boolean \| Ref \| () => boolean`                 | `true`           | 改每页条数是否归位第 1 页；`false` 沿用 v9 保首行                                                     |
-| `autoResetPageIndex?`        | `boolean \| Ref \| () => boolean`                 | `true`           | 静态模式数据引用变化是否归位第 1 页（仅客户端分页生效）                                               |
-| `rowSelection?`              | `"radio" \| "checkbox" \| TableSelectionOptions`  | —                | 行选择；字符串为简写                                                                                  |
-| `rowKey?`                    | `string`                                          | —                | 行主键字段；rowSelection 依赖                                                                         |
-| `search?`                    | `FormRenderDefinition`                            | —                | 搜索表单（`defineForm` 返回值）；仅服务端模式生效，静态模式传入时 DEV 警告并忽略                      |
-| `virtual?`                   | `boolean`                                         | —                | 表体行虚拟化渲染（当前页行窗口内，分页语义不变）；须同时配置 `height`，否则 DEV 警告并降级            |
-| `height?`                    | `number \| string`                                | —                | 虚拟滚动容器高度（数字 px 或 CSS 高度）；仅 `virtual: true` 时生效                                    |
-| `tree?`                      | `TreeOptions`                                     | —                | 树形数据（子行展开/收起）；配置无效时 DEV 警告并忽略，见[树形数据](#树形数据)                         |
-| `draggable?`                 | `boolean \| TableDraggableOptions<T>`             | —                | 行拖拽排序（把手列页内 DnD + `drag-sort` 事件）；与 tree/virtual 互斥，见[行拖拽排序](#行拖拽排序)    |
-| `columnVisibility?`          | `ColumnVisibilityOptions`                         | —                | 聚合式列显隐：`{ defaultVisibleKeys?: string[] }`（重置基准）；未知 key 静默忽略                      |
-| `pageIndex?`                 | `number`                                          | —                | 受控页码（1-based）：传入即受控，缺省非受控；内部翻页经 `update:page-index` 通知                      |
-| `pageSize?`                  | `number`                                          | —                | 受控每页条数：传入即受控；`pageIndex` 未受控时页码归位内部处理并通知                                  |
-| `sort?`                      | `SortableOptions`                                 | —                | 受控排序：传入即受控；内部/外部变化均经 `sort-change` 通知                                            |
-| `selectedKeys?`              | `(string \| number)[]`                            | —                | 受控选中集（数组，与 `update:selected-keys` 载荷同构）；传入即受控                                    |
-| `visibleKeys?`               | `string[]`                                        | —                | 受控可见列 key（columns 原序子集）：传入即受控；内部显隐经 `update:visible-keys` 通知                 |
-| `defaultVisibleKeys?`        | `string[]`                                        | —                | 拆分式默认可见列集；与聚合式 `columnVisibility.defaultVisibleKeys` 同传时 DEV 警告（definition 优先） |
-| `columnSettings?`            | `boolean`                                         | `true`           | 列设置触发器/面板开关；`false` 时不渲染 UI，受控 API 不受影响                                         |
+| config 字段                  | 类型                                              | 默认             | 说明                                                                                                                     |
+| ---------------------------- | ------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `columns`                    | `TableColumnNode<T>[]`                            | —                | 列节点树：叶子列或分组（多级表头），任意层级；`key` 为取值字段                                                           |
+| `data?`                      | `T[] \| Ref \| () => T[]`                         | —                | 静态模式数据源；ref/getter 自动跟随                                                                                      |
+| `onLoad?`                    | `(params: TableLoadParams<T>) => void \| Promise` | —                | 服务端模式数据源；与 `data` 冲突时以此为准                                                                               |
+| `autoLoad?`                  | `boolean`                                         | `true`           | 挂载后是否自动取数（仅服务端模式生效）                                                                                   |
+| `loading?`                   | `boolean \| Ref \| () => boolean`                 | —                | 受控加载态（与内部 load 取或）；静态模式异步取数用于骨架                                                                 |
+| `error?`                     | `Error \| Ref \| () => Error`                     | —                | 外部错误态（内部 onLoad 错误优先）；静态模式可注入                                                                       |
+| `pageSize?`                  | `number`                                          | `10`             | 每页条数                                                                                                                 |
+| `pageSizeOpts?`              | `number[]`                                        | `[10,20,50,100]` | 每页条数下拉选项（当前 pageSize 不在其中时组件自动补齐）                                                                 |
+| `resetPageOnPageSizeChange?` | `boolean \| Ref \| () => boolean`                 | `true`           | 改每页条数是否归位第 1 页；`false` 沿用 v9 保首行                                                                        |
+| `autoResetPageIndex?`        | `boolean \| Ref \| () => boolean`                 | `true`           | 静态模式数据引用变化是否归位第 1 页（仅客户端分页生效）                                                                  |
+| `rowSelection?`              | `"radio" \| "checkbox" \| TableSelectionOptions`  | —                | 行选择；字符串为简写                                                                                                     |
+| `rowKey?`                    | `string`                                          | —                | 行主键字段；rowSelection 依赖                                                                                            |
+| `onDuplicateRowKey?`         | `(payload: DuplicateRowKeyPayload) => void`       | —                | 重复 rowKey 回调（所有环境生效）；载荷含 `rowKey` / 去重样本（最多 20）/ `count`，见 [rowKey 重复告警](#rowkey-重复告警) |
+| `search?`                    | `FormRenderDefinition`                            | —                | 搜索表单（`defineForm` 返回值）；仅服务端模式生效，静态模式传入时 DEV 警告并忽略                                         |
+| `virtual?`                   | `boolean`                                         | —                | 表体行虚拟化渲染（当前页行窗口内，分页语义不变）；须同时配置 `height`，否则 DEV 警告并降级                               |
+| `height?`                    | `number \| string`                                | —                | 虚拟滚动容器高度（数字 px 或 CSS 高度）；仅 `virtual: true` 时生效                                                       |
+| `tree?`                      | `TreeOptions`                                     | —                | 树形数据（子行展开/收起）；配置无效时 DEV 警告并忽略，见[树形数据](#树形数据)                                            |
+| `draggable?`                 | `boolean \| TableDraggableOptions<T>`             | —                | 行拖拽排序（把手列页内 DnD + `drag-sort` 事件）；与 tree/virtual 互斥，见[行拖拽排序](#行拖拽排序)                       |
+| `columnVisibility?`          | `ColumnVisibilityOptions`                         | —                | 聚合式列显隐：`{ defaultVisibleKeys?: string[] }`（重置基准）；未知 key 静默忽略                                         |
+| `pageIndex?`                 | `number`                                          | —                | 受控页码（1-based）：传入即受控，缺省非受控；内部翻页经 `update:page-index` 通知                                         |
+| `pageSize?`                  | `number`                                          | —                | 受控每页条数：传入即受控；`pageIndex` 未受控时页码归位内部处理并通知                                                     |
+| `sort?`                      | `SortableOptions`                                 | —                | 受控排序：传入即受控；内部/外部变化均经 `sort-change` 通知                                                               |
+| `selectedKeys?`              | `(string \| number)[]`                            | —                | 受控选中集（数组，与 `update:selected-keys` 载荷同构）；传入即受控                                                       |
+| `visibleKeys?`               | `string[]`                                        | —                | 受控可见列 key（columns 原序子集）：传入即受控；内部显隐经 `update:visible-keys` 通知                                    |
+| `defaultVisibleKeys?`        | `string[]`                                        | —                | 拆分式默认可见列集；与聚合式 `columnVisibility.defaultVisibleKeys` 同传时 DEV 警告（definition 优先）                    |
+| `columnSettings?`            | `boolean`                                         | `true`           | 列设置触发器/面板开关；`false` 时不渲染 UI，受控 API 不受影响                                                            |
 
 返回 `TableRenderDefinition<T>`：
 
@@ -1663,6 +1699,16 @@ function imagePreviewColumn(): TableColumnOptions<Product>["render"] {
 | `sort?`  | `SortableOptions`                     | 无排序或已取消排序时为 `undefined`                                                        |
 | `form`   | `Record<string, unknown>`             | 搜索表单当前值；未配置 `search` 时为 `{}`                                                 |
 | `update` | `(data: T[], total?: number) => void` | 回写数据；`total` 缺省时保留旧值                                                          |
+
+#### `DuplicateRowKeyPayload`
+
+| 字段         | 类型       | 说明                                         |
+| ------------ | ---------- | -------------------------------------------- |
+| `rowKey`     | `string`   | 发生重复的 rowKey 字段名                     |
+| `duplicates` | `string[]` | 去重后的重复 id 样本，最多 20 个             |
+| `count`      | `number`   | 当前数据窗口内重复 id 的总数（不是重复行数） |
+
+`onDuplicateRowKey?: (payload: DuplicateRowKeyPayload) => void`，所有环境生效；同一签名只触发一次，重复消失或 `rowKey` 变化后重置。
 
 ## 常见问题
 

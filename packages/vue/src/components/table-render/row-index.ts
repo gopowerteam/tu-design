@@ -1,10 +1,12 @@
 /** 任意结构的数据行（弱类型容器，字段由调用方决定） */
 export type RowRecord = Record<string, unknown>;
 
-/** 行扫描开关：索引与查重可按需裁剪（未启用选择时零开销） */
+/** 行扫描开关：索引/查重/缺失计数均可按需裁剪（未启用时零遍历） */
 export interface ScanOptions {
   withIndex: boolean;
   withDuplicates: boolean;
+  /** 是否统计缺 key 行数，默认 false（只有树形严格校验需要） */
+  withMissing?: boolean;
 }
 
 /** 行扫描结果：`index` 永不为 undefined（关闭时为空 Map） */
@@ -59,7 +61,7 @@ export function toRowId(
  * @param rows - 数据窗口（当前页/当前数据源）
  * @param key - rowKey 字段名；未配置时索引与查重均为空
  * @param childrenKey - 子行字段名
- * @param options - 索引/查重开关
+ * @param options - 索引/查重/缺失计数开关
  * @returns 行索引、重复 id 列表与缺失计数（跨调用无残留）
  */
 export function scanRows<T extends RowRecord>(
@@ -68,9 +70,18 @@ export function scanRows<T extends RowRecord>(
   childrenKey: string,
   options: ScanOptions,
 ): ScanResult<T> {
+  const withMissing = options.withMissing === true;
+  // 三项全关是合法的零消费场景（例如未启用选择/查重/树形校验）：
+  // 直接返回，避免对全量数据做无意义 DFS。
+  if (!options.withIndex && !options.withDuplicates && !withMissing) {
+    return { index: new Map(), duplicates: [], missing: 0 };
+  }
+
   const index = new Map<string, T>();
-  const seen = new Set<string>();
   const duplicates: string[] = [];
+  // 查重去重集合；withIndex 时可直接用 index 判重，无需再维护 seen。
+  const duplicateSet = options.withDuplicates ? new Set<string>() : undefined;
+  const seen = options.withDuplicates && !options.withIndex ? new Set<string>() : undefined;
   let missing = 0;
 
   function visit(list: readonly T[]) {
@@ -78,15 +89,23 @@ export function scanRows<T extends RowRecord>(
       const value = key ? record[key] : undefined;
       if (hasRowKeyValue(value)) {
         const id = String(value);
-        if (options.withIndex) index.set(id, record);
-        if (options.withDuplicates) {
-          if (seen.has(id)) {
-            if (!duplicates.includes(id)) duplicates.push(id);
+        if (options.withIndex) {
+          if (options.withDuplicates && index.has(id) && !duplicateSet!.has(id)) {
+            duplicateSet!.add(id);
+            duplicates.push(id);
+          }
+          index.set(id, record);
+        } else if (options.withDuplicates) {
+          if (seen!.has(id)) {
+            if (!duplicateSet!.has(id)) {
+              duplicateSet!.add(id);
+              duplicates.push(id);
+            }
           } else {
-            seen.add(id);
+            seen!.add(id);
           }
         }
-      } else if (key) {
+      } else if (key && withMissing) {
         missing++;
       }
       const children = record[childrenKey];
