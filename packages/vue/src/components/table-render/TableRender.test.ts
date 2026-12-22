@@ -2074,13 +2074,15 @@ describe("TableRender 错误态（error）", () => {
     wrapper.unmount();
   });
 
-  it("非 Error 抛出值归一化为 Error；静态模式不产生 error", async () => {
+  it("非 Error 抛出值归一化为 Error 并保留 cause；静态模式不产生 error", async () => {
     const onLoad = vi.fn(() => Promise.reject("字符串错误"));
     const { wrapper, def } = makeServerRender(onLoad);
     await flushPromises();
 
-    expect(def().error.value).toBeInstanceOf(Error);
-    expect(def().error.value?.message).toContain("字符串错误");
+    const error = def().error.value;
+    expect(error).toBeInstanceOf(Error);
+    expect(error?.message).toContain("字符串错误");
+    expect(error?.cause).toBe("字符串错误");
     wrapper.unmount();
 
     // 静态模式不产生 error
@@ -2088,6 +2090,68 @@ describe("TableRender 错误态（error）", () => {
     expect(plain.def().error.value).toBeUndefined();
     expect(dataRows(plain.wrapper)).toHaveLength(3);
     plain.wrapper.unmount();
+  });
+
+  it("onLoad reject 非 Error 对象：优先 message，原始业务体保存在 cause", async () => {
+    const payload = { code: 500, message: "设备服务异常", requestId: "req-21" };
+    const onLoad = vi.fn(() => Promise.reject(payload));
+    const { wrapper, def } = makeServerRender(onLoad);
+    await flushPromises();
+
+    const error = def().error.value;
+    expect(error).toBeInstanceOf(Error);
+    expect(error?.message).toBe("设备服务异常");
+    expect(error?.cause).toBe(payload);
+    expect(wrapper.find("[data-error]").text()).toContain("设备服务异常");
+    expect(wrapper.find("[data-error]").text()).not.toContain("[object Object]");
+    expect(
+      (wrapper.findComponent(TableRender).emitted("load-error") as unknown[][])?.[0]?.[0],
+    ).toBe(error);
+    wrapper.unmount();
+  });
+
+  it("onLoad reject 无 message 对象/循环对象：JSON 回退或 String 兜底，均保留 cause", async () => {
+    const payload = { code: 500, status: "BAD_GATEWAY" };
+    const first = makeServerRender(vi.fn(() => Promise.reject(payload)));
+    await flushPromises();
+    const firstError = first.def().error.value;
+    expect(firstError?.message).toBe(JSON.stringify(payload));
+    expect(firstError?.cause).toBe(payload);
+    first.wrapper.unmount();
+
+    const circular: Record<string, unknown> = { code: 500 };
+    circular.self = circular;
+    const second = makeServerRender(vi.fn(() => Promise.reject(circular)));
+    await flushPromises();
+    const secondError = second.def().error.value;
+    expect(secondError).toBeInstanceOf(Error);
+    expect(secondError?.message).toBe("[object Object]");
+    expect(secondError?.cause).toBe(circular);
+    second.wrapper.unmount();
+  });
+
+  it("error 插槽接收归一化后的对象错误（message + cause）", async () => {
+    const payload = { code: 422, message: "参数校验失败" };
+    const wrapper = mount(TableRender, {
+      props: {
+        rowKey: "id",
+        columns: baseColumns(),
+        onLoad: vi.fn(() => Promise.reject(payload)),
+      },
+      slots: {
+        error: ({ error }: any) =>
+          h("div", { "data-slot-error": "" }, [
+            h("span", { "data-slot-msg": "" }, error.message),
+            h("span", { "data-slot-code": "" }, String(error.cause?.code)),
+          ]),
+      },
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    expect(wrapper.find("[data-slot-msg]").text()).toBe("参数校验失败");
+    expect(wrapper.find("[data-slot-code]").text()).toBe("422");
+    wrapper.unmount();
   });
 });
 

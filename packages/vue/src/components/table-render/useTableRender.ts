@@ -43,6 +43,33 @@ function warn(message: string) {
 }
 
 /**
+ * 归一化 onLoad 失败值：非 Error 对象优先提取字符串 message，避免退化为 "[object Object]"；
+ * 原始值保存在 cause 供消费方解析业务错误体。
+ * @param err - onLoad 抛出或 reject 的任意值
+ * @returns 归一化后的 Error
+ */
+function normalizeLoadError(err: unknown): Error {
+  if (err instanceof Error) return err;
+
+  let message: string | undefined;
+  if (typeof err === "object" && err !== null) {
+    const rawMessage = (err as { message?: unknown }).message;
+    if (typeof rawMessage === "string" && rawMessage.length > 0) {
+      message = rawMessage;
+    } else {
+      try {
+        const serialized = JSON.stringify(err);
+        if (serialized !== undefined) message = serialized;
+      } catch {
+        // 循环引用 / BigInt 等无法序列化对象回退 String()
+      }
+    }
+  }
+  if (message === undefined) message = String(err);
+  return new Error(message, { cause: err });
+}
+
+/**
  * 静态首帧可见行数：defaultExpandAll 时递归统计全部节点，否则仅顶层行。
  * 仅用于首屏 total 占位，挂载后由引擎 getRowCount() 接管。
  * @param list - 当前数据窗口
@@ -764,7 +791,7 @@ export function useTableRender<T extends DataRecord>(
     } catch (err) {
       // 乱序旧请求的失败直接丢弃（同款竞态守卫）
       if (id === requestId) {
-        const normalized = err instanceof Error ? err : new Error(String(err));
+        const normalized = normalizeLoadError(err);
         internalError.value = normalized;
         console.error("[tu-design] <TableRender> onLoad 执行失败：", normalized);
       }

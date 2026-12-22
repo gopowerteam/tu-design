@@ -1200,7 +1200,8 @@ const table = defineTable<Order>({
 
 - **判定顺序**：loading（骨架）优先，其次 error（占位），最后才是数据/空态；load 开始时旧错误即被清除，因此 loading 期间不会闪现错误占位
 - **自定义占位**：`#error` 插槽（slot props `{ error, retry }`）替换默认占位内容；`retry` 即 `reload()`
-- **实例出口**：`def().error`（只读投影）与组件 `expose.error` 供程序化读取；非 Error 抛出值（字符串等）会归一化为 `Error`
+- **实例出口**：`def().error`（只读投影）与组件 `expose.error` 供程序化读取；`load-error` 事件与 `#error` 插槽均接收归一化后的 `Error`
+- **非 Error 抛出值归一化**：普通对象优先提取字符串 `message` 作为 `error.message`（否则尝试 `JSON.stringify`，失败再 `String()`）；标量直接 `String()`。原始抛出值保存在 `error.cause`，供消费方读取业务错误体（如 `{ code, message }`），不再退化为 `[object Object]`
 - **错误占位为整表单元格**（colspan 全列，不虚拟化）；`render` 列/选择列等在错误态不渲染
 
 ## 内置列渲染器
