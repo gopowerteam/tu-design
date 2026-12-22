@@ -2,6 +2,7 @@ import { mount } from "@vue/test-utils";
 import { defineComponent } from "vue";
 import { describe, expect, it } from "vite-plus/test";
 import { useOverlayIds } from "./useOverlayIds";
+import { PICKER_OVERLAY_ID_PARTS } from "../date-shared/shared";
 
 // useId 需组件 setup 上下文：经宿主组件挂载暴露返回值断言
 function mountIds(
@@ -47,6 +48,26 @@ describe("useOverlayIds", () => {
     expect(ids.value.title).toBe("my-title");
     expect(ids.value.item).toBe(itemFn);
     expect(ids.value.content).toMatch(/^v-\d+$/);
+  });
+
+  it("日期族 8 个覆盖口全量派生且无冒号（含未渲染 monthSelect/yearSelect）", () => {
+    const { ids } = mountIds({}, { primary: "root", parts: PICKER_OVERLAY_ID_PARTS });
+    const parts = [
+      "root",
+      "content",
+      "clearTrigger",
+      "control",
+      "trigger",
+      "positioner",
+      "monthSelect",
+      "yearSelect",
+    ];
+    expect([...PICKER_OVERLAY_ID_PARTS]).toEqual(parts);
+    expect(Object.keys(ids.value).sort()).toEqual([...parts].sort());
+    for (const part of parts) {
+      expect(typeof ids.value[part]).toBe("string");
+      expect(ids.value[part]).not.toContain(":");
+    }
   });
 
   it("resolveId：user 覆盖优先，函数型 user 回退默认，无冒号", () => {

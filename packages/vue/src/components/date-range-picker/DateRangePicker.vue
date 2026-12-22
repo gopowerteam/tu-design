@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import type { DateValue } from "@ark-ui/vue/date-picker";
-import { DatePicker as ArkDatePicker } from "@ark-ui/vue/date-picker";
+import { DatePicker as ArkDatePicker, useDatePicker } from "@ark-ui/vue/date-picker";
 import type { PropType } from "vue";
-import { computed, provide, shallowRef, useAttrs, watch } from "vue";
+import { computed, provide, useAttrs, watch } from "vue";
 import { cn } from "@/lib/utils";
 import { Calendar as TCalendar } from "../calendar";
 import CalendarIcon from "../icon-shared/CalendarIcon.vue";
 import CloseIcon from "../icon-shared/CloseIcon.vue";
 import {
   CALENDAR_IN_PICKER,
+  PICKER_OVERLAY_ID_PARTS,
   controlCls,
   formatIsoDate,
   iconBtnCls,
+  normalizeDateInputSeparator,
   parseIsoDate,
   parseIsoRange,
 } from "../date-shared/shared";
@@ -73,51 +75,26 @@ defineOptions({ inheritAttrs: false });
 // 弹层内的 TCalendar 探测到宿主标记 → embedded 内嵌形态（纯卡片内核，不自建 Root，值归本 Picker）
 provide(CALENDAR_IN_PICKER, true);
 
-// —— 受控桥接（mirror 模式）——
-// range 是两步交互：zag 受控模式下内部值读 prop，父组件回显滞后会吃掉 pending start，
-// 导致第二次点击永远变成新起点。因此恒以内部镜像（zag 原生 0–2 元素 DateValue[]）为准，
-// 外部 modelValue 赋值经 watch 覆盖 mirror；对外 emit 归一为 [ISO, ISO] | null。
-// shallowRef：internalValue 恒整体替换/读取，且规避 ref 深层 unwrap 把 DateValue
-// 类联合展开成结构类型（ZonedDateTime 丢 #private）导致 vue-tsc 不再匹配 DateValue[]
-const internalValue = shallowRef<DateValue[]>([]);
-const rootValue = computed(() => internalValue.value);
-
-function normalize(next: DateValue[]): [string, string] | null {
-  return next.length === 2 ? [formatIsoDate(next[0]), formatIsoDate(next[1])] : null;
-}
-
-function handleValueUpdate(next: DateValue[]) {
-  internalValue.value = next;
-  emit("update:modelValue", normalize(next));
-}
-
-function sameTuple(a: [string, string] | null, b: [string, string] | null | undefined): boolean {
-  if (a === null || b === undefined) return a === null && (b === null || b === undefined);
-  return Array.isArray(b) && a[0] === b[0] && a[1] === b[1];
-}
-
-watch(
-  () => props.modelValue,
-  (v) => {
-    // 回环守卫：emit 值原样回流（含 pending 期父组件回传 null）则跳过，避免打断选择
-    if (sameTuple(normalize(internalValue.value), v)) return;
-    internalValue.value = parseIsoRange(v) ?? [];
-  },
-  { immediate: true },
-);
-
-// 非受控初值（modelValue 未传时以 defaultValue 种子）
-if (props.modelValue === undefined && props.defaultValue) {
-  internalValue.value = parseIsoRange(props.defaultValue) ?? [];
-}
-
-const minDate = computed(() => parseIsoDate(props.min ?? ""));
-const maxDate = computed(() => parseIsoDate(props.max ?? ""));
-
-const { isOpen, setOpen } = useControlledBoolean({
-  controlled: () => props.open,
-  defaultValue: () => props.defaultOpen,
-  onChange: (open) => emit("update:open", open),
+// ids 全量覆盖（无冒号）：规避 wujie patch getElementById 对 zag 缺省冒号 id 的
+// SyntaxError 刷屏（详注见 useOverlayIds）。与 date-shared/PickerShell 同构覆盖
+// machine 全部直接 getById 查询点（trigger/content/clearTrigger/control/positioner
+// 与 monthSelect/yearSelect）及间接路径（getInputEls 经 getControlEl）。range 形态
+// 恒渲染 Control/Trigger/ClearTrigger 与 Positioner，但 mount 期 open effect 与
+// 翻月期 startValue track 仍会查询未渲染的 monthSelect/yearSelect，缺省冒号 id 必
+// miss 刷警告（wujie 2.1.0 实测复现）；覆盖后落到合法选择器静默 null。函数型口
+// （label/table/cellTrigger/prev/next/viewTrigger/input）无 getById 查询点，不进
+// parts，user 经 attrs.ids 直传保留。
+const attrs = useAttrs();
+const { ids: rootIds } = useOverlayIds(attrs, {
+  primary: "root",
+  parts: PICKER_OVERLAY_ID_PARTS,
+});
+// Input 转发前剔除 ids：ids 已由 machine props 消费，直传会在真实 input 上产生
+// `ids="[object Object]"` 垃圾属性。
+const inputAttrs = computed(() => {
+  const rest = { ...attrs };
+  delete rest.ids;
+  return rest;
 });
 
 // —— 沙箱适配（机制详注见 useSandboxOverlay / sandbox.ts）：Teleport 目标降级
@@ -132,36 +109,87 @@ const rootPositioning = computed(() =>
   withSandboxStrategy(props.positioning, { ...props.positioning }, tuProvider),
 );
 
-// ids 全量覆盖（无冒号）：规避 wujie patch getElementById 对 zag 缺省冒号 id 的
-// SyntaxError 刷屏（详注见 useOverlayIds）。与 date-shared/PickerShell 同构覆盖
-// machine 全部直接 getById 查询点（trigger/content/clearTrigger/control/positioner
-// 与 monthSelect/yearSelect）及间接路径（getInputEls 经 getControlEl）。range 形态
-// 恒渲染 Control/Trigger/ClearTrigger 与 Positioner，但 mount 期 open effect 与
-// 翻月期 startValue track 仍会查询未渲染的 monthSelect/yearSelect，缺省冒号 id 必
-// miss 刷警告（wujie 2.1.0 实测复现）；覆盖后落到合法选择器静默 null。函数型口
-// （label/table/cellTrigger/prev/next/viewTrigger/input）无 getById 查询点，不进
-// parts，user 经 attrs.ids 直传保留。
-const attrs = useAttrs();
-const { ids: rootIds } = useOverlayIds(attrs, {
-  primary: "root",
-  parts: [
-    "root",
-    "content",
-    "clearTrigger",
-    "control",
-    "trigger",
-    "positioner",
-    "monthSelect",
-    "yearSelect",
-  ],
+const minDate = computed(() => parseIsoDate(props.min ?? ""));
+const maxDate = computed(() => parseIsoDate(props.max ?? ""));
+
+const { isOpen, setOpen } = useControlledBoolean({
+  controlled: () => props.open,
+  defaultValue: () => props.defaultOpen,
+  onChange: (open) => emit("update:open", open),
 });
-// Input 转发前剔除 ids：ids 已由 Root :ids 消费，直传会在真实 input 上产生
-// `ids="[object Object]"` 垃圾属性。
-const inputAttrs = computed(() => {
-  const rest = { ...attrs };
-  delete rest.ids;
-  return rest;
-});
+
+function normalize(next: DateValue[]): [string, string] | null {
+  return next.length === 2 ? [formatIsoDate(next[0]), formatIsoDate(next[1])] : null;
+}
+
+function sameTuple(a: [string, string] | null, b: [string, string] | null | undefined): boolean {
+  if (a === null || b === undefined) return a === null && (b === null || b === undefined);
+  return Array.isArray(b) && a[0] === b[0] && a[1] === b[1];
+}
+
+/**
+ * 判断两组 DateValue 是否等值（按序列化文本比对）。
+ * @param a - 当前 machine 值
+ * @param b - 外部解析后的值
+ * @returns 长度与逐项文本均一致时返回 true
+ */
+function sameDateValues(a: readonly DateValue[], b: readonly DateValue[]): boolean {
+  return (
+    a.length === b.length && a.every((date, index) => date.toString() === b[index]?.toString())
+  );
+}
+
+// 非受控 machine + RootProvider：不向 useDatePicker 传 modelValue/value，规避
+// @zag-js/vue bindable 受控 set() 不写本地值导致 computed("valueAsString") 读到旧数组
+// （手动键入终点后 inputValue 变 undefined → DOM 回填字面量 "undefined"）。
+// range 两步交互仍以 machine 内部值为准；外部 modelValue 变化经 watch 同步，
+// 对外 emit 归一为 [ISO, ISO] | null。
+const initialValue =
+  parseIsoRange(props.modelValue !== undefined ? props.modelValue : props.defaultValue) ?? [];
+let syncingExternal = false;
+
+const pickerApi = useDatePicker(() => ({
+  ids: rootIds.value,
+  selectionMode: "range",
+  numOfMonths: props.numOfMonths,
+  outsideDaySelectable: true,
+  defaultValue: initialValue,
+  open: isOpen.value,
+  locale: props.locale,
+  min: minDate.value,
+  max: maxDate.value,
+  isDateUnavailable: props.isDateUnavailable,
+  closeOnSelect: props.closeOnSelect,
+  readOnly: props.readOnly,
+  disabled: props.disabled,
+  format: formatIsoDate,
+  parse: parseIsoDate,
+  positioning: rootPositioning.value,
+  onValueChange: (details) => {
+    if (syncingExternal) return;
+    emit("update:modelValue", normalize(details.value));
+  },
+  onOpenChange: (details) => setOpen(details.open),
+}));
+
+watch(
+  () => props.modelValue,
+  (v) => {
+    // undefined 表示受控未传入：由 defaultValue / 非受控 machine 主导，不得清空初值
+    if (v === undefined) return;
+    // 回环守卫：emit 值原样回流（含 pending 期父组件回传 null）则跳过，避免打断选择
+    if (sameTuple(normalize(pickerApi.value.value), v)) return;
+    const parsed = parseIsoRange(v) ?? [];
+    if (sameDateValues(pickerApi.value.value, parsed)) return;
+    syncingExternal = true;
+    try {
+      pickerApi.value.setValue(parsed);
+    } finally {
+      syncingExternal = false;
+    }
+  },
+  { immediate: true },
+);
 
 // 点击/键盘 ↓ 输入框即开弹层（zag 默认仅 Trigger 开，openOnClick prop 默认关闭；
 // 显式驱动保证各环境行为一致并显式走受控 emit）
@@ -174,26 +202,7 @@ function openFromInput() {
 <template>
   <!-- outside-day-selectable：zag getDayTableCellState 的 getUnitDuration 把 months 强制置 1，
        多月视图下第二月起所有当月格被误判 outside-range 而禁用；此开关对冲（见 calendar/CalendarBody 注释） -->
-  <ArkDatePicker.Root
-    :ids="rootIds"
-    :model-value="rootValue"
-    selection-mode="range"
-    :num-of-months="props.numOfMonths"
-    outside-day-selectable
-    :open="isOpen"
-    :locale="props.locale"
-    :min="minDate"
-    :max="maxDate"
-    :is-date-unavailable="props.isDateUnavailable"
-    :close-on-select="props.closeOnSelect"
-    :read-only="props.readOnly"
-    :disabled="props.disabled"
-    :format="formatIsoDate"
-    :parse="parseIsoDate"
-    :positioning="rootPositioning"
-    @update:model-value="handleValueUpdate"
-    @update:open="setOpen"
-  >
+  <ArkDatePicker.RootProvider :value="pickerApi">
     <ArkDatePicker.Control
       :class="cn(controlCls, props.class)"
       :data-invalid="props.invalid ? '' : undefined"
@@ -204,6 +213,7 @@ function openFromInput() {
         :placeholder="props.placeholder"
         :aria-invalid="props.invalid || undefined"
         class="bg-transparent h-full w-full min-w-0 flex-1 px-3 text-sm tabular-nums outline-none"
+        @input.capture="normalizeDateInputSeparator"
         @click="openFromInput"
         @keydown.down.prevent="openFromInput"
       />
@@ -225,6 +235,7 @@ function openFromInput() {
         :placeholder="props.placeholder"
         :aria-invalid="props.invalid || undefined"
         class="bg-transparent h-full w-full min-w-0 flex-1 px-3 text-sm tabular-nums outline-none"
+        @input.capture="normalizeDateInputSeparator"
         @click="openFromInput"
         @keydown.down.prevent="openFromInput"
       />
@@ -252,5 +263,5 @@ function openFromInput() {
         </ArkDatePicker.Content>
       </ArkDatePicker.Positioner>
     </Teleport>
-  </ArkDatePicker.Root>
+  </ArkDatePicker.RootProvider>
 </template>

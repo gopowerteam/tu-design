@@ -17,12 +17,41 @@ export const CALENDAR_IN_PICKER: InjectionKey<boolean> = Symbol("tu-calendar-in-
 export type IsoDate = string;
 
 /**
+ * 日期选择器 Ark ids 全量覆盖 part 列表：含本库不渲染的 monthSelect/yearSelect，
+ * 供单值 PickerShell 与 DateRangePicker 共享（规避 wujie 下缺省冒号 id 触发刷屏）。
+ */
+export const PICKER_OVERLAY_ID_PARTS = [
+  "root",
+  "content",
+  "clearTrigger",
+  "control",
+  "trigger",
+  "positioner",
+  "monthSelect",
+  "yearSelect",
+] as const;
+
+/**
  * zag 按 locale 分隔符清洗键入字符（zh-CN 为 "/"），解析前统一归一为 "-"。
  * @param raw - 原始键入文本
  * @returns 去除首尾空白并把 "/" 归一为 "-" 后的文本
  */
 function normalizeSeparators(raw: string): string {
   return raw.trim().replace(/\//g, "-");
+}
+
+/**
+ * 日期输入归一（input 捕获阶段）：把输入的 "-" 分隔符替换为 locale 分隔符 "/"，
+ * 避免 zag 按 locale 清洗字符时剔除 "-"；替换等长并恢复原光标区间。
+ * @param event - input 事件（target 为文本输入框）
+ */
+export function normalizeDateInputSeparator(event: Event): void {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !input.value.includes("-")) return;
+  const start = input.selectionStart;
+  const end = input.selectionEnd;
+  input.value = input.value.replace(/-/g, "/");
+  if (start !== null && end !== null) input.setSelectionRange(start, end);
 }
 
 /**

@@ -1,13 +1,19 @@
 <script setup lang="ts">
 import type { DateValue } from "@ark-ui/vue/date-picker";
 import type { DatePickerRootProps } from "@ark-ui/vue/date-picker";
-import { DatePicker as ArkDatePicker } from "@ark-ui/vue/date-picker";
+import { DatePicker as ArkDatePicker, useDatePicker } from "@ark-ui/vue/date-picker";
 import type { PropType } from "vue";
-import { computed, provide, useAttrs } from "vue";
+import { computed, nextTick, provide, useAttrs, watch } from "vue";
 import { cn } from "@/lib/utils";
 import CalendarIcon from "../icon-shared/CalendarIcon.vue";
 import CloseIcon from "../icon-shared/CloseIcon.vue";
-import { CALENDAR_IN_PICKER, controlCls, iconBtnCls } from "./shared";
+import {
+  CALENDAR_IN_PICKER,
+  PICKER_OVERLAY_ID_PARTS,
+  controlCls,
+  iconBtnCls,
+  normalizeDateInputSeparator,
+} from "./shared";
 import { useOverlayIds } from "../overlay-shared/useOverlayIds";
 import { useSandboxTeleportTarget, withSandboxStrategy } from "../overlay-shared/useSandboxOverlay";
 import { useTuProvider } from "../overlay-shared/config";
@@ -81,46 +87,85 @@ const rootPositioning = computed(() =>
 const attrs = useAttrs();
 const { ids: rootIds } = useOverlayIds(attrs, {
   primary: "root",
-  parts: [
-    "root",
-    "content",
-    "clearTrigger",
-    "control",
-    "trigger",
-    "positioner",
-    "monthSelect",
-    "yearSelect",
-  ],
+  parts: PICKER_OVERLAY_ID_PARTS,
 });
-// Input 转发前剔除 ids：ids 已由 Root :ids 消费，直传会在真实 input 上产生
+// Input 转发前剔除 ids：ids 已由 machine props 消费，直传会在真实 input 上产生
 // `ids="[object Object]"` 垃圾属性。
 const inputAttrs = computed(() => {
   const rest = { ...attrs };
   delete rest.ids;
   return rest;
 });
+
+/**
+ * 判断两组 DateValue 是否等值（按序列化文本比对，规避不同类实例引用差异）。
+ * @param a - 当前 machine 值
+ * @param b - 外部传入值
+ * @returns 长度与逐项文本均一致时返回 true
+ */
+function sameDateValues(a: readonly DateValue[], b: readonly DateValue[]): boolean {
+  return (
+    a.length === b.length && a.every((date, index) => date.toString() === b[index]?.toString())
+  );
+}
+
+const initialValue = [...props.modelValue];
+let syncingExternal = false;
+
+// 非受控 machine + RootProvider：不向 useDatePicker 传 modelValue/value，规避
+// @zag-js/vue bindable 受控 set() 不写本地值导致 computed("valueAsString") 读到旧数组
+// （手动键入终点后 inputValue 变 undefined → DOM 回填字面量 "undefined"）。
+const pickerApi = useDatePicker(() => ({
+  ids: rootIds.value,
+  defaultValue: initialValue,
+  open: props.open,
+  locale: props.locale,
+  minView: props.minView,
+  maxView: props.maxView,
+  min: props.min,
+  max: props.max,
+  isDateUnavailable: props.isDateUnavailable,
+  closeOnSelect: props.closeOnSelect,
+  readOnly: props.readOnly,
+  disabled: props.disabled,
+  format: props.format,
+  parse: props.parse,
+  positioning: rootPositioning.value,
+  onValueChange: (details) => {
+    if (syncingExternal) return;
+    emit("update:modelValue", details.value);
+    // 受控父组件未回显时在下一 tick 以外部值为准（非法输入清空后被旧值纠正等）
+    nextTick(() => {
+      if (sameDateValues(pickerApi.value.value, props.modelValue)) return;
+      syncingExternal = true;
+      try {
+        pickerApi.value.setValue([...props.modelValue]);
+      } finally {
+        syncingExternal = false;
+      }
+    });
+  },
+  onOpenChange: (details) => emit("update:open", details.open),
+}));
+
+// 外部受控值变化同步进非受控 machine；与当前 machine 值一致时跳过（回环守卫）
+watch(
+  () => props.modelValue,
+  (next) => {
+    if (sameDateValues(pickerApi.value.value, next)) return;
+    syncingExternal = true;
+    try {
+      pickerApi.value.setValue([...next]);
+    } finally {
+      syncingExternal = false;
+    }
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
-  <ArkDatePicker.Root
-    :ids="rootIds"
-    :model-value="modelValue"
-    :open="open"
-    :locale="locale"
-    :min-view="minView"
-    :max-view="maxView"
-    :min="min"
-    :max="max"
-    :is-date-unavailable="isDateUnavailable"
-    :close-on-select="closeOnSelect"
-    :read-only="readOnly"
-    :disabled="disabled"
-    :format="format"
-    :parse="parse"
-    :positioning="rootPositioning"
-    @update:model-value="emit('update:modelValue', $event)"
-    @update:open="emit('update:open', $event)"
-  >
+  <ArkDatePicker.RootProvider :value="pickerApi">
     <ArkDatePicker.Control
       :class="cn(controlCls, props.class)"
       :data-invalid="invalid ? '' : undefined"
@@ -130,6 +175,7 @@ const inputAttrs = computed(() => {
         :placeholder="placeholder"
         :aria-invalid="invalid || undefined"
         class="bg-transparent h-full w-full min-w-0 flex-1 px-3 text-sm tabular-nums outline-none"
+        @input.capture="normalizeDateInputSeparator"
         @click="openFromInput"
         @keydown.down.prevent="openFromInput"
       />
@@ -157,5 +203,5 @@ const inputAttrs = computed(() => {
         </ArkDatePicker.Content>
       </ArkDatePicker.Positioner>
     </Teleport>
-  </ArkDatePicker.Root>
+  </ArkDatePicker.RootProvider>
 </template>

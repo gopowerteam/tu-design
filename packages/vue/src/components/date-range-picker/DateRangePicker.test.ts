@@ -1,6 +1,6 @@
 import { mount } from "@vue/test-utils";
+import { defineComponent, h, nextTick, ref } from "vue";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { DatePicker as ArkDatePicker } from "@ark-ui/vue/date-picker";
 import { DateRangePicker } from "./index";
 
 afterEach(() => {
@@ -34,6 +34,33 @@ describe("DateRangePicker", () => {
     return el!;
   }
 
+  /** 受控 v-model open 宿主：等待日历挂载并返回模型与 emit spy */
+  async function mountControlled(initial: [string, string] | null) {
+    const model = ref<[string, string] | null>(initial);
+    const onUpdate = vi.fn((value: [string, string] | null) => {
+      model.value = value;
+    });
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(DateRangePicker, {
+            modelValue: model.value,
+            open: true,
+            "onUpdate:modelValue": (value: [string, string] | null) => {
+              onUpdate(value);
+            },
+          });
+      },
+    });
+    const w = mount(Host, { attachTo: document.body });
+    await vi.waitFor(() => {
+      if (!document.body.querySelector('[data-scope="date-picker"] [role="grid"]')) {
+        throw new Error("日历格子未挂载");
+      }
+    });
+    return { w, model, onUpdate };
+  }
+
   it("渲染输入框、触发按钮与清除按钮（range 原生双框：起/止各一）", () => {
     const w = mount(DateRangePicker, {
       props: { modelValue: ["2026-10-09", "2026-10-15"] },
@@ -54,6 +81,25 @@ describe("DateRangePicker", () => {
     expect(inputs.length).toBe(2);
     expect((inputs[0].element as HTMLInputElement).value).toBe("2026-10-01");
     expect((inputs[1].element as HTMLInputElement).value).toBe("2026-10-10");
+    w.unmount();
+  });
+
+  it("外部 modelValue 变更后同步双框（非受控 machine + RootProvider）", async () => {
+    const w = mount(DateRangePicker, {
+      props: { modelValue: ["2026-10-01", "2026-10-10"] },
+      attachTo: document.body,
+    });
+    await w.setProps({ modelValue: ["2026-10-03", "2026-10-04"] });
+    const inputs = w.findAll("input");
+    await vi.waitFor(() => {
+      expect((inputs[0].element as HTMLInputElement).value).toBe("2026-10-03");
+      expect((inputs[1].element as HTMLInputElement).value).toBe("2026-10-04");
+    });
+    await w.setProps({ modelValue: null });
+    await vi.waitFor(() => {
+      expect((inputs[0].element as HTMLInputElement).value).toBe("");
+      expect((inputs[1].element as HTMLInputElement).value).toBe("");
+    });
     w.unmount();
   });
 
@@ -206,6 +252,65 @@ describe("DateRangePicker", () => {
     w.unmount();
   });
 
+  it("受控 v-model 手动键入起点/终点：不回填字面量 undefined，正确回传范围", async () => {
+    const { w, model, onUpdate } = await mountControlled(null);
+    const inputs = w.findAll("input");
+    expect(inputs.length).toBe(2);
+    const [startInput, endInput] = inputs;
+    (startInput.element as HTMLInputElement).focus();
+    await nextTick();
+    await startInput.setValue("2026/12/21");
+    await startInput.trigger("keydown", { key: "Enter" });
+    await nextTick();
+    await Promise.resolve();
+    expect((startInput.element as HTMLInputElement).value).not.toBe("undefined");
+    await vi.waitFor(() =>
+      expect((startInput.element as HTMLInputElement).value).toBe("2026-12-21"),
+    );
+    (endInput.element as HTMLInputElement).focus();
+    await nextTick();
+    await endInput.setValue("2026/12/22");
+    await endInput.trigger("keydown", { key: "Enter" });
+    await nextTick();
+    await Promise.resolve();
+    expect((endInput.element as HTMLInputElement).value).not.toBe("undefined");
+    await vi.waitFor(() => expect(onUpdate).toHaveBeenLastCalledWith(["2026-12-21", "2026-12-22"]));
+    expect(model.value).toEqual(["2026-12-21", "2026-12-22"]);
+    await vi.waitFor(() => expect((endInput.element as HTMLInputElement).value).toBe("2026-12-22"));
+    w.unmount();
+  });
+
+  it("手动键入支持 - 分隔（input 捕获归一为 locale 分隔符 /）", async () => {
+    const { w, model, onUpdate } = await mountControlled(null);
+    const inputs = w.findAll("input");
+    (inputs[0].element as HTMLInputElement).focus();
+    await nextTick();
+    await inputs[0].setValue("2026-12-21");
+    await inputs[0].trigger("keydown", { key: "Enter" });
+    await vi.waitFor(() =>
+      expect((inputs[0].element as HTMLInputElement).value).toBe("2026-12-21"),
+    );
+    (inputs[1].element as HTMLInputElement).focus();
+    await nextTick();
+    await inputs[1].setValue("2026-12-22");
+    await inputs[1].trigger("keydown", { key: "Enter" });
+    await vi.waitFor(() => expect(onUpdate).toHaveBeenLastCalledWith(["2026-12-21", "2026-12-22"]));
+    expect(model.value).toEqual(["2026-12-21", "2026-12-22"]);
+    w.unmount();
+  });
+
+  it("日历同日点选两次完成单日范围 [d, d]（受控 v-model 回归）", async () => {
+    const { w, model, onUpdate } = await mountControlled(["2026-10-01", "2026-10-02"]);
+    cell("2026-10-15").click();
+    await nextTick();
+    await vi.waitFor(() => expect(onUpdate).toHaveBeenLastCalledWith(null));
+    cell("2026-10-15").click();
+    await nextTick();
+    await vi.waitFor(() => expect(onUpdate).toHaveBeenLastCalledWith(["2026-10-15", "2026-10-15"]));
+    expect(model.value).toEqual(["2026-10-15", "2026-10-15"]);
+    w.unmount();
+  });
+
   it("非受控 defaultValue 初始化区间", async () => {
     await openPicker({ defaultValue: ["2026-10-01", "2026-10-10"] });
     expect(cell("2026-10-01").hasAttribute("data-selected")).toBe(true);
@@ -272,21 +377,15 @@ describe("DateRangePicker", () => {
     expect(positioner?.parentElement, "Positioner 应直挂 body").toBe(document.body);
   });
 
-  it("ids 全量覆盖（无冒号）：8 个字符串覆盖口齐全，input 无垃圾 ids 属性", async () => {
+  it("ids 全量覆盖（无冒号）：渲染出的 id 无冒号，input 无垃圾 ids 属性", async () => {
     const w = await openPicker();
-    const ids = w.findComponent(ArkDatePicker.Root).props("ids") as Record<string, string>;
-    for (const part of [
-      "root",
-      "content",
-      "clearTrigger",
-      "control",
-      "trigger",
-      "positioner",
-      "monthSelect",
-      "yearSelect",
-    ]) {
-      expect(typeof ids[part]).toBe("string");
-      expect(ids[part]).not.toContain(":");
+    // 仅校验 8 个字符串覆盖口对应的渲染元素（input/prev 等函数型口保留 zag 缺省 id）
+    const scoped = ["root", "control", "trigger", "clear-trigger", "content", "positioner"].map(
+      (part) => document.body.querySelector<HTMLElement>(`[data-part="${part}"]`),
+    );
+    for (const el of scoped) {
+      expect(el, "覆盖口元素应已渲染").toBeTruthy();
+      expect(el!.id, `${el!.getAttribute("data-part")} id 无冒号`).not.toContain(":");
     }
     const input = document.body.querySelector<HTMLInputElement>('[data-scope="date-picker"] input');
     expect(input?.hasAttribute("ids")).toBe(false);

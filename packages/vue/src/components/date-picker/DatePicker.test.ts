@@ -1,6 +1,6 @@
 import type { DateValue } from "@ark-ui/vue/date-picker";
-import { DatePicker as ArkDatePicker } from "@ark-ui/vue/date-picker";
 import { mount } from "@vue/test-utils";
+import { defineComponent, h, nextTick, ref } from "vue";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { DatePicker } from "./index";
 
@@ -50,6 +50,17 @@ describe("DatePicker", () => {
   it("外部赋值回显到输入框（默认 ISO format）", () => {
     const w = mount(DatePicker, { props: { modelValue: "2026-10-09" }, attachTo: document.body });
     expect((w.find("input").element as HTMLInputElement).value).toBe("2026-10-09");
+    w.unmount();
+  });
+
+  it("外部 modelValue 变更后同步输入框（非受控 machine + RootProvider）", async () => {
+    const w = mount(DatePicker, { props: { modelValue: "2026-10-09" }, attachTo: document.body });
+    await w.setProps({ modelValue: "2026-10-15" });
+    await vi.waitFor(() =>
+      expect((w.find("input").element as HTMLInputElement).value).toBe("2026-10-15"),
+    );
+    await w.setProps({ modelValue: null });
+    await vi.waitFor(() => expect((w.find("input").element as HTMLInputElement).value).toBe(""));
     w.unmount();
   });
 
@@ -273,6 +284,53 @@ describe("DatePicker", () => {
     w.unmount();
   });
 
+  it("手动键入合法日期后 Enter 提交：受控回写且不出现字面量 undefined", async () => {
+    const model = ref<string | null>("2026-10-09");
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(DatePicker, {
+            modelValue: model.value,
+            "onUpdate:modelValue": (value: string | null) => {
+              model.value = value;
+            },
+          });
+      },
+    });
+    const w = mount(Host, { attachTo: document.body });
+    const input = w.find("input");
+    await input.setValue("2026/10/20");
+    await input.trigger("keydown", { key: "Enter" });
+    await nextTick();
+    await Promise.resolve();
+    expect((input.element as HTMLInputElement).value).not.toBe("undefined");
+    await vi.waitFor(() => expect(model.value).toBe("2026-10-20"));
+    expect((input.element as HTMLInputElement).value).toBe("2026-10-20");
+    w.unmount();
+  });
+
+  it("手动键入支持 - 分隔（input 捕获归一为 locale 分隔符 /）", async () => {
+    const model = ref<string | null>("2026-10-09");
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(DatePicker, {
+            modelValue: model.value,
+            "onUpdate:modelValue": (value: string | null) => {
+              model.value = value;
+            },
+          });
+      },
+    });
+    const w = mount(Host, { attachTo: document.body });
+    const input = w.find("input");
+    await input.setValue("2026-10-20");
+    await input.trigger("keydown", { key: "Enter" });
+    await vi.waitFor(() => expect(model.value).toBe("2026-10-20"));
+    await vi.waitFor(() => expect((input.element as HTMLInputElement).value).toBe("2026-10-20"));
+    w.unmount();
+  });
+
   it("手动键入非法串被清洗且不产生脏值", async () => {
     const onUpdate = vi.fn();
     const w = mount(DatePicker, {
@@ -370,21 +428,15 @@ describe("DatePicker", () => {
     w.unmount();
   });
 
-  it("ids 全量覆盖（无冒号）：8 个字符串覆盖口齐全，input 无垃圾 ids 属性", async () => {
+  it("ids 全量覆盖（无冒号）：渲染出的 id 无冒号，input 无垃圾 ids 属性", async () => {
     const w = await openPicker();
-    const ids = w.findComponent(ArkDatePicker.Root)!.props("ids") as Record<string, string>;
-    for (const part of [
-      "root",
-      "content",
-      "clearTrigger",
-      "control",
-      "trigger",
-      "positioner",
-      "monthSelect",
-      "yearSelect",
-    ]) {
-      expect(typeof ids[part]).toBe("string");
-      expect(ids[part]).not.toContain(":");
+    // 仅校验 8 个字符串覆盖口对应的渲染元素（input/prev 等函数型口保留 zag 缺省 id）
+    const scoped = ["root", "control", "trigger", "clear-trigger", "content", "positioner"].map(
+      (part) => document.body.querySelector<HTMLElement>(`[data-part="${part}"]`),
+    );
+    for (const el of scoped) {
+      expect(el, "覆盖口元素应已渲染").toBeTruthy();
+      expect(el!.id, `${el!.getAttribute("data-part")} id 无冒号`).not.toContain(":");
     }
     const input = document.body.querySelector<HTMLInputElement>('[data-scope="date-picker"] input');
     expect(input?.hasAttribute("ids")).toBe(false);

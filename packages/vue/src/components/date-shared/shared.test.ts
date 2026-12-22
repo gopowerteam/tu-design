@@ -3,6 +3,7 @@ import {
   formatIsoDate,
   formatIsoMonth,
   formatIsoYear,
+  normalizeDateInputSeparator,
   parseIsoDate,
   parseIsoMonth,
   parseIsoRange,
@@ -29,6 +30,21 @@ describe("parseIsoDate / formatIsoDate", () => {
     const d = parseIsoDate("2026/10/09");
     expect(d).toBeDefined();
     expect(formatIsoDate(d!)).toBe("2026-10-09");
+  });
+
+  it("normalizeDateInputSeparator：input 捕获阶段把 - 替换为 / 并恢复光标区间", () => {
+    const input = document.createElement("input");
+    input.value = "2026-10-09";
+    input.setSelectionRange(5, 7);
+    normalizeDateInputSeparator({ target: input } as unknown as Event);
+    expect(input.value).toBe("2026/10/09");
+    expect(input.selectionStart).toBe(5);
+    expect(input.selectionEnd).toBe(7);
+
+    const slashInput = document.createElement("input");
+    slashInput.value = "2026/10/09";
+    normalizeDateInputSeparator({ target: slashInput } as unknown as Event);
+    expect(slashInput.value).toBe("2026/10/09");
   });
 });
 
