@@ -7,12 +7,18 @@ import { computed, nextTick, provide, useAttrs, watch } from "vue";
 import { cn } from "@/lib/utils";
 import CalendarIcon from "../icon-shared/CalendarIcon.vue";
 import CloseIcon from "../icon-shared/CloseIcon.vue";
+import TimeColumns from "./TimeColumns.vue";
 import {
   CALENDAR_IN_PICKER,
   PICKER_OVERLAY_ID_PARTS,
+  type DatePickerGranularity,
+  type TimeParts,
+  applyTime,
+  constrainDateTime,
   controlCls,
   iconBtnCls,
   normalizeDateInputSeparator,
+  toDateBoundary,
 } from "./shared";
 import { useOverlayIds } from "../overlay-shared/useOverlayIds";
 import { useSandboxTeleportTarget, withSandboxStrategy } from "../overlay-shared/useSandboxOverlay";
@@ -32,7 +38,10 @@ const props = defineProps({
     type: Function as PropType<(date: DateValue) => boolean>,
     default: undefined,
   },
-  closeOnSelect: { type: Boolean, default: true },
+  /** 选中后是否自动关弹层；undefined 时默认 day 粒度 true、时间粒度 false */
+  closeOnSelect: { type: Boolean as PropType<boolean | undefined>, default: undefined },
+  /** 时间粒度：day 仅日期；minute / second 在弹层渲染时间列 */
+  granularity: { type: String as PropType<DatePickerGranularity>, default: "day" },
   readOnly: { type: Boolean as PropType<boolean | undefined>, default: undefined },
   disabled: { type: Boolean as PropType<boolean | undefined>, default: undefined },
   invalid: { type: Boolean as PropType<boolean | undefined>, default: undefined },
@@ -58,6 +67,22 @@ const emit = defineEmits<{
 
 // 弹层内的 TCalendar 探测到宿主标记 → embedded 内嵌形态（纯卡片内核，不自建 Root）
 provide(CALENDAR_IN_PICKER, true);
+
+// day 粒度保持原有选完即关；时间粒度默认保持弹层展开以便继续选时分秒
+const effectiveCloseOnSelect = computed(() =>
+  props.closeOnSelect === undefined ? props.granularity === "day" : props.closeOnSelect,
+);
+const timeGranularity = computed<"minute" | "second">(() =>
+  props.granularity === "second" ? "second" : "minute",
+);
+// 传给 Ark 的日期级边界：时间粒度下 min 取当日 0 点、max 取当日 23:59，避免 Ark
+// 仅按日期约束格点时把同日带时间值误判越界；精确时间边界由 wrapper 钳制
+const arkMin = computed(() =>
+  props.granularity !== "day" && props.min ? toDateBoundary(props.min, "min") : props.min,
+);
+const arkMax = computed(() =>
+  props.granularity !== "day" && props.max ? toDateBoundary(props.max, "max") : props.max,
+);
 
 function openFromInput() {
   if (props.disabled || props.readOnly || props.open) return;
@@ -109,7 +134,16 @@ function sameDateValues(a: readonly DateValue[], b: readonly DateValue[]): boole
   );
 }
 
-const initialValue = [...props.modelValue];
+/**
+ * 按 min/max 完整日期时间边界钳制值列表（Ark 只约束日期部分，时间边界在此补齐）。
+ * @param values - machine 值或外部传入值
+ * @returns 逐项约束后的新数组
+ */
+function clampValues(values: readonly DateValue[]): DateValue[] {
+  return values.map((value) => constrainDateTime(value, props.min, props.max));
+}
+
+const initialValue = clampValues(props.modelValue);
 let syncingExternal = false;
 
 // 非受控 machine + RootProvider：不向 useDatePicker 传 modelValue/value，规避
@@ -122,10 +156,10 @@ const pickerApi = useDatePicker(() => ({
   locale: props.locale,
   minView: props.minView,
   maxView: props.maxView,
-  min: props.min,
-  max: props.max,
+  min: arkMin.value,
+  max: arkMax.value,
   isDateUnavailable: props.isDateUnavailable,
-  closeOnSelect: props.closeOnSelect,
+  closeOnSelect: effectiveCloseOnSelect.value,
   readOnly: props.readOnly,
   disabled: props.disabled,
   format: props.format,
@@ -133,13 +167,23 @@ const pickerApi = useDatePicker(() => ({
   positioning: rootPositioning.value,
   onValueChange: (details) => {
     if (syncingExternal) return;
-    emit("update:modelValue", details.value);
-    // 受控父组件未回显时在下一 tick 以外部值为准（非法输入清空后被旧值纠正等）
-    nextTick(() => {
-      if (sameDateValues(pickerApi.value.value, props.modelValue)) return;
+    const next = clampValues(details.value);
+    if (!sameDateValues(next, details.value)) {
       syncingExternal = true;
       try {
-        pickerApi.value.setValue([...props.modelValue]);
+        pickerApi.value.setValue(next);
+      } finally {
+        syncingExternal = false;
+      }
+    }
+    emit("update:modelValue", next);
+    // 受控父组件未回显时在下一 tick 以外部值为准（非法输入清空后被旧值纠正等）
+    nextTick(() => {
+      const external = clampValues(props.modelValue);
+      if (sameDateValues(pickerApi.value.value, external)) return;
+      syncingExternal = true;
+      try {
+        pickerApi.value.setValue(external);
       } finally {
         syncingExternal = false;
       }
@@ -148,14 +192,29 @@ const pickerApi = useDatePicker(() => ({
   onOpenChange: (details) => emit("update:open", details.open),
 }));
 
+const selectedDate = computed(() => pickerApi.value.value[0]);
+
+/**
+ * 时间列变更：把当前日期与所选时分秒合成完整 DateTime，经边界钳制后写回 machine。
+ * @param time - 时间列发出的时分秒
+ */
+function handleTimeChange(time: TimeParts): void {
+  if (props.granularity === "day" || props.disabled || props.readOnly) return;
+  const current = pickerApi.value.value[0];
+  if (!current) return;
+  const next = constrainDateTime(applyTime(current, time, props.granularity), props.min, props.max);
+  pickerApi.value.setValue([next]);
+}
+
 // 外部受控值变化同步进非受控 machine；与当前 machine 值一致时跳过（回环守卫）
 watch(
   () => props.modelValue,
   (next) => {
-    if (sameDateValues(pickerApi.value.value, next)) return;
+    const clamped = clampValues(next);
+    if (sameDateValues(pickerApi.value.value, clamped)) return;
     syncingExternal = true;
     try {
-      pickerApi.value.setValue([...next]);
+      pickerApi.value.setValue(clamped);
     } finally {
       syncingExternal = false;
     }
@@ -200,6 +259,19 @@ watch(
           "
         >
           <slot />
+          <div
+            v-if="props.granularity !== 'day'"
+            class="border-border flex flex-col gap-2 border-t px-4 pt-3 pb-4"
+          >
+            <TimeColumns
+              label="时间"
+              :model-value="selectedDate"
+              :granularity="timeGranularity"
+              :disabled="props.disabled || !selectedDate"
+              :read-only="props.readOnly"
+              @change="handleTimeChange"
+            />
+          </div>
         </ArkDatePicker.Content>
       </ArkDatePicker.Positioner>
     </Teleport>

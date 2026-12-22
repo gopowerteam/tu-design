@@ -120,7 +120,7 @@ npx @tu-design/cli add form-render
 
 `r.input` / `r.password` / `r.number` / `r.currency` / `r.textarea` / `r.select` / `r.checkbox` / `r.switch` / `r.radioGroup` / `r.treeSelect` / `r.cascader` / `r.slider` / `r.datePicker` / `r.monthPicker` / `r.yearPicker` / `r.weekPicker` / `r.dateRangePicker` / `r.render(fn)`（完全自定义逃逸口）。
 
-**widget 参数 = 原组件全部 props（命名穿透）**：参数名与组件 prop 一一对应，组件 prop 变更时类型自动同步（如 `r.number({ min, max, step, formatOptions, disabled })`、`r.select({ items, open, lazyMount })`、`r.datePicker({ locale, min, max })`）。
+**widget 参数 = 原组件全部 props（命名穿透）**：参数名与组件 prop 一一对应，组件 prop 变更时类型自动同步（如 `r.number({ min, max, step, formatOptions, disabled })`、`r.select({ items, open, lazyMount })`、`r.datePicker({ locale, min, max, granularity: "minute" })`）。
 
 以下字段由 FormRender 内部接管，widget 参数中**不可传**（编译期拦截）：
 

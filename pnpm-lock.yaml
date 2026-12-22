@@ -167,6 +167,9 @@ catalogs:
     '@ark-ui/vue':
       specifier: ^5.40.0
       version: 5.40.0
+    '@internationalized/date':
+      specifier: ^3.12.4
+      version: 3.12.4
     '@modelcontextprotocol/sdk':
       specifier: ^1.32.2
       version: 1.32.2
@@ -366,6 +369,9 @@ importers:
       '@ark-ui/vue':
         specifier: 'catalog:'
         version: 5.40.0(vue@3.5.45(typescript@6.0.3))
+      '@internationalized/date':
+        specifier: 'catalog:'
+        version: 3.12.4
       '@tanstack/vue-form':
         specifier: 'catalog:'
         version: 1.33.5(vue@3.5.45(typescript@6.0.3))

@@ -7,15 +7,22 @@ import { cn } from "@/lib/utils";
 import { Calendar as TCalendar } from "../calendar";
 import CalendarIcon from "../icon-shared/CalendarIcon.vue";
 import CloseIcon from "../icon-shared/CloseIcon.vue";
+import TimeColumns from "../date-shared/TimeColumns.vue";
 import {
   CALENDAR_IN_PICKER,
   PICKER_OVERLAY_ID_PARTS,
+  type DatePickerGranularity,
+  type TimeParts,
+  applyTime,
+  constrainDateTime,
   controlCls,
-  formatIsoDate,
+  formatIsoDateTime,
   iconBtnCls,
   normalizeDateInputSeparator,
-  parseIsoDate,
-  parseIsoRange,
+  parseIsoDateTime,
+  parseIsoDateTimeBoundary,
+  parseIsoDateTimeRange,
+  toDateBoundary,
 } from "../date-shared/shared";
 import { useControlledBoolean } from "../overlay-shared/useControlledBoolean";
 import { useOverlayIds } from "../overlay-shared/useOverlayIds";
@@ -24,7 +31,7 @@ import { useTuProvider } from "../overlay-shared/config";
 import type { PickerPositioning } from "../date-shared/positioning";
 
 const props = defineProps({
-  /** 受控值 [start, end]（"yyyy-MM-dd"，start ≤ end）；undefined 走内部非受控，null 表示空 */
+  /** 受控值 [start, end]（按 granularity 为 "yyyy-MM-dd" / "yyyy-MM-ddTHH:mm" / "yyyy-MM-ddTHH:mm:ss"，start ≤ end）；undefined 走内部非受控，null 表示空 */
   modelValue: {
     type: Array as unknown as PropType<[string, string] | null | undefined>,
     default: undefined,
@@ -37,20 +44,22 @@ const props = defineProps({
   open: { type: Boolean as PropType<boolean | undefined>, default: undefined },
   defaultOpen: { type: Boolean, default: false },
   placeholder: { type: String, default: "请选择日期范围" },
+  /** 时间粒度：day 仅日期；minute / second 在弹层渲染开始/结束时间列 */
+  granularity: { type: String as PropType<DatePickerGranularity>, default: "day" },
   disabled: { type: Boolean as PropType<boolean | undefined>, default: undefined },
   invalid: { type: Boolean as PropType<boolean | undefined>, default: undefined },
   readOnly: { type: Boolean as PropType<boolean | undefined>, default: undefined },
-  /** 可选下界（"yyyy-MM-dd"，含当日） */
+  /** 可选下界（日期或日期时间，含边界；纯日期按当日 00:00:00 处理） */
   min: { type: String, default: undefined },
-  /** 可选上界（"yyyy-MM-dd"，含当日） */
+  /** 可选上界（日期或日期时间，含边界；纯日期按当日 23:59:59.999 处理） */
   max: { type: String, default: undefined },
   /** 不可选日期谓词（参数为 ark 的 DateValue） */
   isDateUnavailable: {
     type: Function as PropType<(date: DateValue) => boolean>,
     default: undefined,
   },
-  /** 选完终点后是否自动关弹层 */
-  closeOnSelect: { type: Boolean, default: true },
+  /** 选完终点后是否自动关弹层（undefined 时 day 粒度默认 true、时间粒度默认 false） */
+  closeOnSelect: { type: Boolean as PropType<boolean | undefined>, default: undefined },
   /** 日视图并排月数 */
   numOfMonths: { type: Number, default: 2 },
   /** 文案与周起点跟随 locale（zh-CN 默认周一起始） */
@@ -109,8 +118,26 @@ const rootPositioning = computed(() =>
   withSandboxStrategy(props.positioning, { ...props.positioning }, tuProvider),
 );
 
-const minDate = computed(() => parseIsoDate(props.min ?? ""));
-const maxDate = computed(() => parseIsoDate(props.max ?? ""));
+const minDate = computed(() => parseIsoDateTimeBoundary(props.min ?? "", props.granularity, "min"));
+const maxDate = computed(() => parseIsoDateTimeBoundary(props.max ?? "", props.granularity, "max"));
+// 传给 Ark 的日期级边界：时间粒度下 min 取当日 0 点、max 取当日 23:59，避免 Ark
+// 仅按日期约束格点时把同日带时间值误判越界；精确时间边界由 wrapper 钳制
+const arkMin = computed(() =>
+  props.granularity !== "day" && minDate.value
+    ? toDateBoundary(minDate.value, "min")
+    : minDate.value,
+);
+const arkMax = computed(() =>
+  props.granularity !== "day" && maxDate.value
+    ? toDateBoundary(maxDate.value, "max")
+    : maxDate.value,
+);
+const effectiveCloseOnSelect = computed(() =>
+  props.closeOnSelect === undefined ? props.granularity === "day" : props.closeOnSelect,
+);
+const timeGranularity = computed<"minute" | "second">(() =>
+  props.granularity === "second" ? "second" : "minute",
+);
 
 const { isOpen, setOpen } = useControlledBoolean({
   controlled: () => props.open,
@@ -118,13 +145,38 @@ const { isOpen, setOpen } = useControlledBoolean({
   onChange: (open) => emit("update:open", open),
 });
 
+/**
+ * 按当前粒度格式化区间输出。
+ * @param next - machine 值数组
+ * @returns 完整区间返回 [ISO, ISO] 元组，否则 null
+ */
 function normalize(next: DateValue[]): [string, string] | null {
-  return next.length === 2 ? [formatIsoDate(next[0]), formatIsoDate(next[1])] : null;
+  return next.length === 2
+    ? [formatIsoDateTime(next[0], props.granularity), formatIsoDateTime(next[1], props.granularity)]
+    : null;
 }
 
 function sameTuple(a: [string, string] | null, b: [string, string] | null | undefined): boolean {
   if (a === null || b === undefined) return a === null && (b === null || b === undefined);
   return Array.isArray(b) && a[0] === b[0] && a[1] === b[1];
+}
+
+/**
+ * 按当前粒度解析 ISO 日期/日期时间。
+ * @param raw - 输入文本
+ * @returns DateValue；非法输入返回 undefined
+ */
+function parseDate(raw: string): DateValue | undefined {
+  return parseIsoDateTime(raw, props.granularity);
+}
+
+/**
+ * 按当前粒度格式化 DateValue。
+ * @param date - 日期值
+ * @returns ISO 字符串
+ */
+function formatDate(date: DateValue): string {
+  return formatIsoDateTime(date, props.granularity);
 }
 
 /**
@@ -139,13 +191,30 @@ function sameDateValues(a: readonly DateValue[], b: readonly DateValue[]): boole
   );
 }
 
+/**
+ * 区间值完整约束：两项分别做 min/max 日期时间钳制，完整区间按完整时间排序（start ≤ end）。
+ * @param values - 原始值列表
+ * @returns 约束后的新数组
+ */
+function constrainRange(values: readonly DateValue[]): DateValue[] {
+  const constrained = values.map((value) => constrainDateTime(value, minDate.value, maxDate.value));
+  if (constrained.length !== 2) return constrained;
+  return constrained[0].compare(constrained[1]) <= 0
+    ? constrained
+    : [constrained[1], constrained[0]];
+}
+
 // 非受控 machine + RootProvider：不向 useDatePicker 传 modelValue/value，规避
 // @zag-js/vue bindable 受控 set() 不写本地值导致 computed("valueAsString") 读到旧数组
 // （手动键入终点后 inputValue 变 undefined → DOM 回填字面量 "undefined"）。
 // range 两步交互仍以 machine 内部值为准；外部 modelValue 变化经 watch 同步，
 // 对外 emit 归一为 [ISO, ISO] | null。
-const initialValue =
-  parseIsoRange(props.modelValue !== undefined ? props.modelValue : props.defaultValue) ?? [];
+const initialValue = constrainRange(
+  parseIsoDateTimeRange(
+    props.modelValue !== undefined ? props.modelValue : props.defaultValue,
+    props.granularity,
+  ) ?? [],
+);
 let syncingExternal = false;
 
 const pickerApi = useDatePicker(() => ({
@@ -156,21 +225,50 @@ const pickerApi = useDatePicker(() => ({
   defaultValue: initialValue,
   open: isOpen.value,
   locale: props.locale,
-  min: minDate.value,
-  max: maxDate.value,
+  min: arkMin.value,
+  max: arkMax.value,
   isDateUnavailable: props.isDateUnavailable,
-  closeOnSelect: props.closeOnSelect,
+  closeOnSelect: effectiveCloseOnSelect.value,
   readOnly: props.readOnly,
   disabled: props.disabled,
-  format: formatIsoDate,
-  parse: parseIsoDate,
+  format: formatDate,
+  parse: parseDate,
   positioning: rootPositioning.value,
   onValueChange: (details) => {
     if (syncingExternal) return;
-    emit("update:modelValue", normalize(details.value));
+    const next = constrainRange(details.value);
+    if (!sameDateValues(next, details.value)) {
+      syncingExternal = true;
+      try {
+        pickerApi.value.setValue(next);
+      } finally {
+        syncingExternal = false;
+      }
+    }
+    emit("update:modelValue", normalize(next));
   },
   onOpenChange: (details) => setOpen(details.open),
 }));
+
+const selectedValues = computed(() => pickerApi.value.value);
+const hasCompleteRange = computed(() => selectedValues.value.length === 2);
+const startValue = computed(() => selectedValues.value[0] ?? null);
+const endValue = computed(() => selectedValues.value[1] ?? null);
+
+/**
+ * 修改开始/结束时间：合成新 DateTime 后两端约束并排序，一次写回 machine。
+ * @param index - 端点序号（0=开始，1=结束）
+ * @param time - 时间列发出的时分秒
+ */
+function handleTimeChange(index: 0 | 1, time: TimeParts): void {
+  if (props.granularity === "day" || props.disabled || props.readOnly) return;
+  const current = pickerApi.value.value;
+  if (current.length !== 2) return;
+  const next = current.map((value, i) =>
+    i === index ? applyTime(value, time, props.granularity) : value,
+  );
+  pickerApi.value.setValue(constrainRange(next));
+}
 
 watch(
   () => props.modelValue,
@@ -179,11 +277,12 @@ watch(
     if (v === undefined) return;
     // 回环守卫：emit 值原样回流（含 pending 期父组件回传 null）则跳过，避免打断选择
     if (sameTuple(normalize(pickerApi.value.value), v)) return;
-    const parsed = parseIsoRange(v) ?? [];
-    if (sameDateValues(pickerApi.value.value, parsed)) return;
+    const parsed = parseIsoDateTimeRange(v, props.granularity) ?? [];
+    const constrained = constrainRange(parsed);
+    if (sameDateValues(pickerApi.value.value, constrained)) return;
     syncingExternal = true;
     try {
-      pickerApi.value.setValue(parsed);
+      pickerApi.value.setValue(constrained);
     } finally {
       syncingExternal = false;
     }
@@ -260,6 +359,27 @@ function openFromInput() {
           "
         >
           <TCalendar :num-of-months="props.numOfMonths" />
+          <div
+            v-if="props.granularity !== 'day'"
+            class="border-border flex flex-col gap-3 border-t px-4 pt-3 pb-4"
+          >
+            <TimeColumns
+              label="开始时间"
+              :model-value="startValue"
+              :granularity="timeGranularity"
+              :disabled="props.disabled || !hasCompleteRange"
+              :read-only="props.readOnly"
+              @change="handleTimeChange(0, $event)"
+            />
+            <TimeColumns
+              label="结束时间"
+              :model-value="endValue"
+              :granularity="timeGranularity"
+              :disabled="props.disabled || !hasCompleteRange"
+              :read-only="props.readOnly"
+              @change="handleTimeChange(1, $event)"
+            />
+          </div>
         </ArkDatePicker.Content>
       </ArkDatePicker.Positioner>
     </Teleport>

@@ -35,7 +35,10 @@ describe("DateRangePicker", () => {
   }
 
   /** 受控 v-model open 宿主：等待日历挂载并返回模型与 emit spy */
-  async function mountControlled(initial: [string, string] | null) {
+  async function mountControlled(
+    initial: [string, string] | null,
+    extraProps: Record<string, unknown> = {},
+  ) {
     const model = ref<[string, string] | null>(initial);
     const onUpdate = vi.fn((value: [string, string] | null) => {
       model.value = value;
@@ -46,6 +49,7 @@ describe("DateRangePicker", () => {
           h(DateRangePicker, {
             modelValue: model.value,
             open: true,
+            ...extraProps,
             "onUpdate:modelValue": (value: [string, string] | null) => {
               onUpdate(value);
             },
@@ -375,6 +379,156 @@ describe("DateRangePicker", () => {
     await openPicker();
     const positioner = document.body.querySelector('[data-part="positioner"]');
     expect(positioner?.parentElement, "Positioner 应直挂 body").toBe(document.body);
+  });
+
+  function timeSelect(
+    part: "time-hour" | "time-minute" | "time-second",
+    index: 0 | 1,
+  ): HTMLSelectElement {
+    const els = document.body.querySelectorAll<HTMLSelectElement>(`[data-part="${part}"]`);
+    expect(els.length, `${part} 应有起止两组`).toBe(2);
+    return els[index]!;
+  }
+
+  async function chooseTime(
+    part: "time-hour" | "time-minute" | "time-second",
+    index: 0 | 1,
+    value: string,
+  ): Promise<void> {
+    const select = timeSelect(part, index);
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextTick();
+  }
+
+  it("granularity=minute：起止双组时间列回显、修改发出完整区间且不关闭弹层", async () => {
+    const { w, model, onUpdate } = await mountControlled(["2026-10-09T10:30", "2026-10-10T12:00"], {
+      granularity: "minute",
+    });
+    expect(timeSelect("time-hour", 0).value).toBe("10");
+    expect(timeSelect("time-minute", 0).value).toBe("30");
+    expect(timeSelect("time-hour", 1).value).toBe("12");
+    expect(timeSelect("time-minute", 1).value).toBe("0");
+
+    await chooseTime("time-hour", 0, "9");
+    await vi.waitFor(() =>
+      expect(onUpdate).toHaveBeenLastCalledWith(["2026-10-09T09:30", "2026-10-10T12:00"]),
+    );
+    const inputs = w.findAll("input");
+    await vi.waitFor(() => {
+      expect((inputs[0].element as HTMLInputElement).value).toBe("2026-10-09T09:30");
+      expect((inputs[1].element as HTMLInputElement).value).toBe("2026-10-10T12:00");
+    });
+    expect(document.body.querySelector('[data-part="content"]')?.getAttribute("data-state")).toBe(
+      "open",
+    );
+
+    await chooseTime("time-hour", 1, "13");
+    await vi.waitFor(() => expect(model.value).toEqual(["2026-10-09T09:30", "2026-10-10T13:00"]));
+    w.unmount();
+  });
+
+  it("granularity=second：秒列修改并回显完整时分秒", async () => {
+    const { w, model } = await mountControlled(["2026-10-09T10:30:45", "2026-10-09T11:31:46"], {
+      granularity: "second",
+    });
+    expect(timeSelect("time-second", 0).value).toBe("45");
+    expect(timeSelect("time-second", 1).value).toBe("46");
+    await chooseTime("time-second", 1, "50");
+    await vi.waitFor(() =>
+      expect(model.value).toEqual(["2026-10-09T10:30:45", "2026-10-09T11:31:50"]),
+    );
+    w.unmount();
+  });
+
+  it("修改时间导致 start > end 时按完整时间自动排序交换端点", async () => {
+    const { w, model } = await mountControlled(["2026-10-09T10:00", "2026-10-09T12:00"], {
+      granularity: "minute",
+    });
+    await chooseTime("time-hour", 0, "14");
+    await vi.waitFor(() => expect(model.value).toEqual(["2026-10-09T12:00", "2026-10-09T14:00"]));
+    await vi.waitFor(() => {
+      expect(timeSelect("time-hour", 0).value).toBe("12");
+      expect(timeSelect("time-hour", 1).value).toBe("14");
+    });
+    w.unmount();
+  });
+
+  it("时间粒度 min/max 边界钳制两端与外部越界值", async () => {
+    const { w, model } = await mountControlled(["2026-10-09T10:00", "2026-10-09T16:00"], {
+      granularity: "minute",
+      min: "2026-10-09T09:00",
+      max: "2026-10-09T18:00",
+    });
+    await chooseTime("time-hour", 1, "20");
+    await vi.waitFor(() => expect(model.value).toEqual(["2026-10-09T10:00", "2026-10-09T18:00"]));
+    w.unmount();
+
+    const out = await mountControlled(["2026-10-10T20:00", "2026-10-09T08:00"], {
+      granularity: "minute",
+      min: "2026-10-09T10:00",
+      max: "2026-10-10T18:00",
+    });
+    const inputs = out.w.findAll("input");
+    await vi.waitFor(() => {
+      expect((inputs[0].element as HTMLInputElement).value).toBe("2026-10-09T10:00");
+      expect((inputs[1].element as HTMLInputElement).value).toBe("2026-10-10T18:00");
+    });
+    out.w.unmount();
+  });
+
+  it("时间粒度默认 closeOnSelect=false（选完终点不关），显式 true 仍关闭", async () => {
+    const onOpen = vi.fn();
+    const w = await openPicker({
+      defaultValue: OCT,
+      granularity: "minute",
+      "onUpdate:open": onOpen,
+    });
+    cell("2026-10-09").click();
+    await nextTick();
+    cell("2026-10-15").click();
+    await nextTick();
+    expect(onOpen).not.toHaveBeenCalledWith(false);
+    w.unmount();
+
+    const onOpenExplicit = vi.fn();
+    const w2 = await openPicker({
+      defaultValue: OCT,
+      granularity: "minute",
+      closeOnSelect: true,
+      "onUpdate:open": onOpenExplicit,
+    });
+    cell("2026-10-09").click();
+    await nextTick();
+    cell("2026-10-15").click();
+    await vi.waitFor(() => expect(onOpenExplicit).toHaveBeenCalledWith(false));
+    w2.unmount();
+  });
+
+  it("时间粒度未完成区间时时间列禁用，点选日期后仍可设置时间", async () => {
+    const { w, model, onUpdate } = await mountControlled(["2026-10-01", "2026-10-02"], {
+      granularity: "minute",
+    });
+    await vi.waitFor(() => expect(timeSelect("time-hour", 0).disabled).toBe(false));
+
+    cell("2026-10-09").click();
+    await nextTick();
+    await vi.waitFor(() => expect(onUpdate).toHaveBeenLastCalledWith(null));
+    expect(timeSelect("time-hour", 0).disabled).toBe(true);
+    expect(timeSelect("time-hour", 1).disabled).toBe(true);
+
+    cell("2026-10-15").click();
+    await nextTick();
+    await vi.waitFor(() => expect(model.value).toEqual(["2026-10-09T00:00", "2026-10-15T00:00"]));
+    await vi.waitFor(() => expect(timeSelect("time-hour", 0).disabled).toBe(false));
+    await chooseTime("time-hour", 0, "9");
+    await vi.waitFor(() => expect(model.value).toEqual(["2026-10-09T09:00", "2026-10-15T00:00"]));
+    w.unmount();
+  });
+
+  it("day 粒度不渲染时间列", async () => {
+    await openPicker({ modelValue: ["2026-10-01", "2026-10-10"] });
+    expect(document.body.querySelector('[data-part="time-columns"]')).toBeNull();
   });
 
   it("ids 全量覆盖（无冒号）：渲染出的 id 无冒号，input 无垃圾 ids 属性", async () => {

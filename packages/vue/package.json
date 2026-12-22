@@ -42,6 +42,7 @@
   },
   "dependencies": {
     "@ark-ui/vue": "catalog:",
+    "@internationalized/date": "catalog:",
     "@tanstack/vue-form": "catalog:",
     "@tanstack/vue-table": "catalog:",
     "@tanstack/vue-virtual": "catalog:",

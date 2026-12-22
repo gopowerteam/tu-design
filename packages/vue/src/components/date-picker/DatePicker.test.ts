@@ -428,6 +428,232 @@ describe("DatePicker", () => {
     w.unmount();
   });
 
+  function timeSelect(part: "time-hour" | "time-minute" | "time-second"): HTMLSelectElement {
+    const el = document.body.querySelector<HTMLSelectElement>(`[data-part="${part}"]`);
+    expect(el, `${part} 应渲染`).toBeTruthy();
+    return el!;
+  }
+
+  async function chooseTime(
+    part: "time-hour" | "time-minute" | "time-second",
+    value: string,
+  ): Promise<void> {
+    const select = timeSelect(part);
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextTick();
+  }
+
+  it("granularity=minute：时间面板回显、选择发出对应格式且不关闭弹层", async () => {
+    const onUpdate = vi.fn();
+    const onOpen = vi.fn();
+    const w = await openPicker({
+      modelValue: "2026-10-09T10:30",
+      granularity: "minute",
+      "onUpdate:modelValue": onUpdate,
+      "onUpdate:open": onOpen,
+    });
+    expect(timeSelect("time-hour").value).toBe("10");
+    expect(timeSelect("time-minute").value).toBe("30");
+    expect(document.body.querySelector('[data-part="time-second"]')).toBeNull();
+    await chooseTime("time-hour", "9");
+    await vi.waitFor(() => expect(onUpdate).toHaveBeenLastCalledWith("2026-10-09T09:30"));
+    expect(onOpen).not.toHaveBeenCalledWith(false);
+    w.unmount();
+  });
+
+  it("granularity=second：完整时分秒选择与受控回显", async () => {
+    const model = ref<string | null>("2026-10-09T10:30:45");
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(DatePicker, {
+            modelValue: model.value,
+            granularity: "second",
+            open: true,
+            "onUpdate:modelValue": (value: string | null) => {
+              model.value = value;
+            },
+          });
+      },
+    });
+    const w = mount(Host, { attachTo: document.body });
+    await vi.waitFor(() => {
+      if (!document.body.querySelector('[data-scope="date-picker"] [role="grid"]')) {
+        throw new Error("日历格子未挂载");
+      }
+    });
+    expect(timeSelect("time-second").value).toBe("45");
+    await chooseTime("time-second", "15");
+    await vi.waitFor(() => expect(model.value).toBe("2026-10-09T10:30:15"));
+    const input = w.find("input");
+    await vi.waitFor(() =>
+      expect((input.element as HTMLInputElement).value).toBe("2026-10-09T10:30:15"),
+    );
+    expect(document.body.querySelector('[data-part="content"]')?.getAttribute("data-state")).toBe(
+      "open",
+    );
+    w.unmount();
+  });
+
+  it("时间粒度默认 closeOnSelect=false（选日期不关弹层），显式 true 仍关闭", async () => {
+    const onOpen = vi.fn();
+    const w = await openPicker({
+      modelValue: "2026-10-09T10:30",
+      granularity: "minute",
+      "onUpdate:open": onOpen,
+    });
+    cell("2026-10-15").click();
+    await nextTick();
+    expect(onOpen).not.toHaveBeenCalledWith(false);
+    w.unmount();
+
+    const onOpenExplicit = vi.fn();
+    const w2 = await openPicker({
+      modelValue: "2026-10-09T10:30",
+      granularity: "minute",
+      closeOnSelect: true,
+      "onUpdate:open": onOpenExplicit,
+    });
+    cell("2026-10-15").click();
+    await vi.waitFor(() => expect(onOpenExplicit).toHaveBeenCalledWith(false));
+    w2.unmount();
+  });
+
+  it("时间粒度点选日期保留已有时间并发出完整日期时间", async () => {
+    const model = ref<string | null>("2026-10-09T10:30");
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(DatePicker, {
+            modelValue: model.value,
+            granularity: "minute",
+            open: true,
+            "onUpdate:modelValue": (value: string | null) => {
+              model.value = value;
+            },
+          });
+      },
+    });
+    const w = mount(Host, { attachTo: document.body });
+    await vi.waitFor(() => {
+      if (!document.body.querySelector('[data-scope="date-picker"] [role="grid"]')) {
+        throw new Error("日历格子未挂载");
+      }
+    });
+    cell("2026-10-15").click();
+    await nextTick();
+    await vi.waitFor(() => expect(model.value).toBe("2026-10-15T10:30"));
+    expect((w.find("input").element as HTMLInputElement).value).toBe("2026-10-15T10:30");
+    w.unmount();
+  });
+
+  it("min/max 时间边界钳制：点选日期越时间下界钳到 min，时间列越上界钳到 max", async () => {
+    const model = ref<string | null>("2026-10-10T08:00");
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(DatePicker, {
+            modelValue: model.value,
+            granularity: "minute",
+            min: "2026-10-09T10:00",
+            max: "2026-10-10T18:00",
+            open: true,
+            "onUpdate:modelValue": (value: string | null) => {
+              model.value = value;
+            },
+          });
+      },
+    });
+    const w = mount(Host, { attachTo: document.body });
+    await vi.waitFor(() => {
+      if (!document.body.querySelector('[data-scope="date-picker"] [role="grid"]')) {
+        throw new Error("日历格子未挂载");
+      }
+    });
+    // 10-09 格子可选（Ark 只按日期约束），点击保留 08:00 后由 wrapper 钳制到 10:00
+    cell("2026-10-09").click();
+    await vi.waitFor(() => expect(model.value).toBe("2026-10-09T10:00"));
+    w.unmount();
+
+    const modelMax = ref<string | null>("2026-10-09T12:00");
+    const HostMax = defineComponent({
+      setup() {
+        return () =>
+          h(DatePicker, {
+            modelValue: modelMax.value,
+            granularity: "minute",
+            min: "2026-10-09T10:00",
+            max: "2026-10-09T18:00",
+            open: true,
+            "onUpdate:modelValue": (value: string | null) => {
+              modelMax.value = value;
+            },
+          });
+      },
+    });
+    const w2 = mount(HostMax, { attachTo: document.body });
+    await vi.waitFor(() => {
+      if (!document.body.querySelector('[data-scope="date-picker"] [role="grid"]')) {
+        throw new Error("日历格子未挂载");
+      }
+    });
+    await chooseTime("time-hour", "20");
+    await vi.waitFor(() => expect(modelMax.value).toBe("2026-10-09T18:00"));
+    w2.unmount();
+  });
+
+  it("外部 modelValue 越时间边界时按边界回显（进 machine 前钳制）", async () => {
+    const w = mount(DatePicker, {
+      props: {
+        modelValue: "2026-10-09T08:00",
+        granularity: "minute",
+        min: "2026-10-09T10:00",
+      },
+      attachTo: document.body,
+    });
+    await vi.waitFor(() =>
+      expect((w.find("input").element as HTMLInputElement).value).toBe("2026-10-09T10:00"),
+    );
+    w.unmount();
+  });
+
+  it("时间粒度手动键入日期部分保留已有时间（preserveTime）", async () => {
+    const model = ref<string | null>("2026-10-09T10:30");
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(DatePicker, {
+            modelValue: model.value,
+            granularity: "minute",
+            "onUpdate:modelValue": (value: string | null) => {
+              model.value = value;
+            },
+          });
+      },
+    });
+    const w = mount(Host, { attachTo: document.body });
+    const input = w.find("input");
+    await input.setValue("2026/10/20");
+    await input.trigger("keydown", { key: "Enter" });
+    await vi.waitFor(() => expect(model.value).toBe("2026-10-20T10:30"));
+    await vi.waitFor(() =>
+      expect((input.element as HTMLInputElement).value).toBe("2026-10-20T10:30"),
+    );
+    w.unmount();
+  });
+
+  it("时间粒度空值时时间列禁用；day 粒度不渲染时间列", async () => {
+    const empty = await openPicker({ granularity: "minute" });
+    expect(timeSelect("time-hour").disabled).toBe(true);
+    expect(timeSelect("time-minute").disabled).toBe(true);
+    empty.unmount();
+
+    const day = await openPicker();
+    expect(document.body.querySelector('[data-part="time-columns"]')).toBeNull();
+    day.unmount();
+  });
+
   it("ids 全量覆盖（无冒号）：渲染出的 id 无冒号，input 无垃圾 ids 属性", async () => {
     const w = await openPicker();
     // 仅校验 8 个字符串覆盖口对应的渲染元素（input/prev 等函数型口保留 zag 缺省 id）

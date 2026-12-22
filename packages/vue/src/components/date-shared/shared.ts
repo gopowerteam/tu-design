@@ -1,8 +1,14 @@
-import { type DateValue, parseDate } from "@ark-ui/vue/date-picker";
+import {
+  parseDate,
+  parseDateTime,
+  toCalendarDate,
+  toCalendarDateTime,
+  type DateValue,
+} from "@internationalized/date";
 import type { InjectionKey } from "vue";
 
 /**
- * 日期家族共享模块：ISO 值域解析（日期/月/年/区间）与日历样式常量。
+ * 日期家族共享模块：ISO 值域解析（日期/月/年/区间/时间粒度）与日历样式常量。
  * 供 DatePicker / DateRangePicker 及后续变体（Month/Year/WeekPicker）复用。
  */
 
@@ -15,6 +21,16 @@ export const CALENDAR_IN_PICKER: InjectionKey<boolean> = Symbol("tu-calendar-in-
 
 /** ISO 日期串格式（yyyy-MM-dd）：日期家族公开值域的基础格式 */
 export type IsoDate = string;
+
+/** 时间粒度：day=仅日期，minute=精确到分钟，second=精确到秒 */
+export type DatePickerGranularity = "day" | "minute" | "second";
+
+/** 时间列选择值（24 小时制） */
+export interface TimeParts {
+  hour: number;
+  minute: number;
+  second: number;
+}
 
 /**
  * 日期选择器 Ark ids 全量覆盖 part 列表：含本库不渲染的 monthSelect/yearSelect，
@@ -38,6 +54,15 @@ export const PICKER_OVERLAY_ID_PARTS = [
  */
 function normalizeSeparators(raw: string): string {
   return raw.trim().replace(/\//g, "-");
+}
+
+/**
+ * 数字补零为两位字符串（月份/日期/时分秒）。
+ * @param value - 待补零数字
+ * @returns 至少两位的十进制字符串
+ */
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
 }
 
 /**
@@ -78,6 +103,184 @@ export function parseIsoDate(raw: string): DateValue | undefined {
  */
 export function formatIsoDate(date: DateValue): string {
   return date.toString();
+}
+
+/**
+ * DateValue → 按粒度输出的 ISO 字符串（day: yyyy-MM-dd；minute: yyyy-MM-ddTHH:mm；
+ * second: yyyy-MM-ddTHH:mm:ss）。CalendarDate 无时间字段时按 00:00[:00] 补零。
+ * @param date - 目标日期/日期时间
+ * @param granularity - 输出时间粒度，默认 day
+ * @returns 对应粒度的 ISO 值域字符串
+ */
+export function formatIsoDateTime(
+  date: DateValue,
+  granularity: DatePickerGranularity = "day",
+): string {
+  const dayPart = `${String(date.year).padStart(4, "0")}-${pad2(date.month)}-${pad2(date.day)}`;
+  if (granularity === "day") return dayPart;
+  const hour = "hour" in date ? date.hour : 0;
+  const minute = "hour" in date ? date.minute : 0;
+  const minutePart = `${dayPart}T${pad2(hour)}:${pad2(minute)}`;
+  if (granularity === "minute") return minutePart;
+  const second = "hour" in date ? date.second : 0;
+  return `${minutePart}:${pad2(second)}`;
+}
+
+/**
+ * ISO 日期/日期时间文本 → DateValue，按粒度解析并归一。
+ * 兼容 "/" 日期分隔与 T/空格 时间分隔；仅日期输入始终返回 CalendarDate（保留 Ark
+ * preserveTime 语义）；含时间输入按粒度补零/截断（minute 丢弃秒，second 缺秒补 00）。
+ * @param raw - 待解析文本，如 "2026-10-09"、"2026/10/09 10:30"、"2026-10-09T10:30:45"
+ * @param granularity - 解析粒度，默认 day（day 忽略时间部分）
+ * @returns 解析成功返回 DateValue；非法/非补零输入返回 undefined
+ */
+export function parseIsoDateTime(
+  raw: string,
+  granularity: DatePickerGranularity = "day",
+): DateValue | undefined {
+  const normalized = normalizeSeparators(raw);
+  const matched = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(normalized);
+  if (!matched) return undefined;
+  const [, datePart, hourPart, minutePart, secondPart] = matched;
+  try {
+    // 先校验日历日期（含 2 月 30 日等非法日期拦截），非法时直接落 catch
+    const date = parseDate(datePart!);
+    if (!hourPart || !minutePart || granularity === "day") return date;
+    const second = granularity === "second" && secondPart ? secondPart : "00";
+    const canonical = `${datePart}T${hourPart}:${minutePart}:${second}`;
+    return parseDateTime(canonical);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 时间粒度区间解析：逐侧 parseIsoDateTime，按完整日期时间排序（start ≤ end）。
+ * @param raw - [起, 止] 文本二元组，可为 null 或 undefined
+ * @param granularity - 解析粒度，默认 day
+ * @returns 有序 [start, end]；空输入或任一侧非法返回 undefined
+ */
+export function parseIsoDateTimeRange(
+  raw: [string, string] | null | undefined,
+  granularity: DatePickerGranularity = "day",
+): [DateValue, DateValue] | undefined {
+  if (!raw) return undefined;
+  const start = parseIsoDateTime(raw[0] ?? "", granularity);
+  const end = parseIsoDateTime(raw[1] ?? "", granularity);
+  if (!start || !end) return undefined;
+  const ordered = toCalendarDateTime(start).compare(toCalendarDateTime(end)) <= 0;
+  return ordered ? [start, end] : [end, start];
+}
+
+/**
+ * 时间粒度区间格式化：把有序 [start, end] 转为公开字符串元组。
+ * @param range - 区间日期值二元组，可为 null 或 undefined
+ * @param granularity - 输出粒度，默认 day
+ * @returns 对应粒度的 [start, end] 字符串元组；空输入返回 null
+ */
+export function formatIsoDateTimeRange(
+  range: readonly [DateValue, DateValue] | null | undefined,
+  granularity: DatePickerGranularity = "day",
+): [string, string] | null {
+  if (!range) return null;
+  return [formatIsoDateTime(range[0], granularity), formatIsoDateTime(range[1], granularity)];
+}
+
+/**
+ * min/max 边界解析：纯日期边界在时间粒度下按边语义展开（min=当日 00:00:00.000，
+ * max=当日 23:59:59.999）；显式带时间的边界保留精确时间。
+ * @param raw - 边界文本（日期或日期时间）
+ * @param granularity - 选择器粒度
+ * @param edge - 边界语义：min=下界，max=上界
+ * @returns 约束用边界 DateValue；非法输入返回 undefined
+ */
+export function parseIsoDateTimeBoundary(
+  raw: string,
+  granularity: DatePickerGranularity,
+  edge: "min" | "max",
+): DateValue | undefined {
+  const parsed = parseIsoDateTime(raw, granularity);
+  if (!parsed) return undefined;
+  if (granularity === "day" || "hour" in parsed) return parsed;
+  const base = toCalendarDateTime(parsed);
+  if (edge === "min") {
+    return base.set({ hour: 0, minute: 0, second: 0, millisecond: 0 });
+  }
+  return base.set({ hour: 23, minute: 59, second: 59, millisecond: 999 });
+}
+
+/**
+ * 生成传给 Ark 日期网格的日期级边界：min 取当日 00:00:00.000、max 取当日
+ * 23:59:59.999，避免带时间值的选中态在同日边界被 Ark 误判越界（Ark 仅按日期约束
+ * 格点，时间边界由本模块 constrainDateTime 保证）。
+ * @param date - 业务边界 DateValue
+ * @param edge - 边界语义：min/max
+ * @returns 用于 Ark props 的日期级 CalendarDateTime 边界
+ */
+export function toDateBoundary(date: DateValue, edge: "min" | "max"): DateValue {
+  const base = toCalendarDateTime(date);
+  if (edge === "min") {
+    return base.set({ hour: 0, minute: 0, second: 0, millisecond: 0 });
+  }
+  return base.set({ hour: 23, minute: 59, second: 59, millisecond: 999 });
+}
+
+/**
+ * 完整日期时间约束：同时比较日期与时间，低于 min 返回 min，高于 max 返回 max。
+ * 用于弥补 Ark constrainValue 仅保留日期的限制（min/max 时间边界由 wrapper 严格保证）。
+ * @param date - 待约束值
+ * @param min - 下界（可选）
+ * @param max - 上界（可选）
+ * @returns 约束后的值（越界时返回对应边界）
+ */
+export function constrainDateTime(date: DateValue, min?: DateValue, max?: DateValue): DateValue {
+  const comparable = toCalendarDateTime(date);
+  if (min && comparable.compare(toCalendarDateTime(min)) < 0) return min;
+  if (max && comparable.compare(toCalendarDateTime(max)) > 0) return max;
+  return date;
+}
+
+/**
+ * 读取 DateValue 的时间部分；CalendarDate 无时间字段时按 00:00:00 返回。
+ * @param date - 目标值，可为空
+ * @returns 24 小时制时分秒
+ */
+export function readTimeParts(date: DateValue | null | undefined): TimeParts {
+  if (!date || !("hour" in date)) return { hour: 0, minute: 0, second: 0 };
+  return { hour: date.hour, minute: date.minute, second: date.second };
+}
+
+/**
+ * 把时间部分写到 DateValue 上生成 CalendarDateTime；minute 粒度秒归 0，
+ * second 粒度毫秒归 0；day 粒度原样返回。
+ * @param date - 原日期/日期时间
+ * @param time - 目标时分秒
+ * @param granularity - 时间粒度
+ * @returns 应用时间后的 DateValue
+ */
+export function applyTime(
+  date: DateValue,
+  time: TimeParts,
+  granularity: DatePickerGranularity,
+): DateValue {
+  if (granularity === "day") return date;
+  const base = toCalendarDateTime(date);
+  return base.set({
+    hour: time.hour,
+    minute: time.minute,
+    second: granularity === "second" ? time.second : 0,
+    millisecond: 0,
+  });
+}
+
+/**
+ * 去除时间部分，仅保留日历日期（Ark 日历格点以日期为语义，避免 DateTime 值的
+ * 时间分量污染格点值/data-value 与 preserveTime 结果）。
+ * @param date - 日期或日期时间值
+ * @returns 日期级 CalendarDate（原本即日期时原样返回）
+ */
+export function stripTime(date: DateValue): DateValue {
+  return "hour" in date ? toCalendarDate(date) : date;
 }
 
 /**

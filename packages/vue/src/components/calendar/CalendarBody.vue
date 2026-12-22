@@ -3,7 +3,7 @@ import { DatePicker as ArkDatePicker } from "@ark-ui/vue/date-picker";
 import type { DateValue } from "@ark-ui/vue/date-picker";
 import { computed } from "vue";
 import { cn } from "@/lib/utils";
-import { isSameWeek } from "../date-shared/shared";
+import { isSameWeek, stripTime } from "../date-shared/shared";
 import CalendarNav from "./CalendarNav.vue";
 
 const props = withDefaults(
@@ -126,7 +126,7 @@ function weekSelected(day: DateValue, selected: DateValue[] | undefined): boolea
                   <ArkDatePicker.TableCell
                     v-for="(day, colIdx) in week"
                     :key="day.toString()"
-                    :value="day"
+                    :value="stripTime(day)"
                     :class="bodyCellCls"
                   >
                     <ArkDatePicker.TableCellTrigger

@@ -144,6 +144,30 @@ describe("modelValue 形态 widgets", () => {
     comp.vm.$emit("update:modelValue", ["2026-02-01", "2026-02-28"]);
     expect(field().state.value).toEqual(["2026-02-01", "2026-02-28"]);
   });
+
+  it("datePicker / dateRangePicker：granularity 与 min/max 选项透传", () => {
+    const single = makeHost("2026-01-01T10:30", (ctx) =>
+      widgetRenders<{ v: string | null }>().datePicker({
+        granularity: "minute",
+        min: "2026-01-01T09:00",
+      })({ ...ctx, item }),
+    );
+    const datePicker = single.wrapper.findComponent(DatePicker);
+    expect(datePicker.props("granularity")).toBe("minute");
+    expect(datePicker.props("min")).toBe("2026-01-01T09:00");
+    single.wrapper.unmount();
+
+    const range = makeHost(["2026-01-01T10:00", "2026-01-02T12:00"], (ctx) =>
+      widgetRenders<{ v: [string, string] | null }>().dateRangePicker({
+        granularity: "second",
+        max: "2026-01-02T18:00",
+      })({ ...ctx, item }),
+    );
+    const dateRangePicker = range.wrapper.findComponent(DateRangePicker);
+    expect(dateRangePicker.props("granularity")).toBe("second");
+    expect(dateRangePicker.props("max")).toBe("2026-01-02T18:00");
+    range.wrapper.unmount();
+  });
 });
 
 describe("checked 形态 widgets", () => {
