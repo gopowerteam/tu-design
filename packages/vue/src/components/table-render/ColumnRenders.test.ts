@@ -94,6 +94,42 @@ describe("columnRenders", () => {
     expect(stamp).toBe(iso);
   });
 
+  it("date：null/undefined/空串/非日期类型原样返回，不落入 epoch 0", () => {
+    const r = columnRenders<Order>();
+    const col = { key: "createdAt", title: "日期" };
+    const invalidValues: unknown[] = [null, undefined, "", false, { at: "2026-01-15" }];
+    for (const raw of invalidValues) {
+      const cell = r.date()({ ...ORDER, createdAt: raw as unknown as Date }, 0, col);
+      expect(cell).toBe(raw);
+    }
+
+    // 合法时间戳 0 仍正常格式化，并与 Date(0) 结果一致
+    const asDate = r.date()({ ...ORDER, createdAt: new Date(0) as unknown as Date }, 0, col);
+    const asStamp = r.date()({ ...ORDER, createdAt: 0 as unknown as Date }, 0, col);
+    expect(asStamp).toBe(asDate);
+    expect(asStamp).not.toBe(0);
+  });
+
+  it("date：集成空值单元格不渲染 1970", async () => {
+    const r = columnRenders<Order>();
+    const emptyRow = { ...ORDER, id: 2, createdAt: null as unknown as Date };
+    const Host = defineComponent({
+      setup() {
+        const def = defineTable<Order>({
+          data: [ORDER, emptyRow],
+          columns: [{ key: "createdAt", title: "日期", render: () => r.date("yyyy-MM-dd HH:mm") }],
+        });
+        return () => h(TableRender, { definition: def, rowKey: "id" });
+      },
+    });
+    const wrapper = mount(Host, { attachTo: document.body });
+    await Promise.resolve();
+    const emptyCell = wrapper.findAll("tbody tr").at(1)!.findAll("td")[0]!;
+    expect(emptyCell.text()).toBe("");
+    expect(emptyCell.text()).not.toContain("1970");
+    wrapper.unmount();
+  });
+
   // ---------- currency ----------
   it("currency：默认 CNY 中文数字格式，NaN 原样显示", () => {
     const r = columnRenders<Order>();

@@ -112,7 +112,16 @@ const pad = (value: number) => String(value).padStart(2, "0");
  * @returns 格式化后的文本；输入非法时原样返回
  */
 function formatDate(input: unknown, pattern: string): VNodeChild {
-  const date = input instanceof Date ? input : new Date(input as string | number);
+  // 非日期类型原样返回：null/undefined 会被 new Date() 合法转为 epoch 0，必须前置拦截
+  if (
+    input === null ||
+    input === undefined ||
+    input === "" ||
+    (typeof input !== "string" && typeof input !== "number" && !(input instanceof Date))
+  ) {
+    return input as VNodeChild;
+  }
+  const date = input instanceof Date ? input : new Date(input);
   if (Number.isNaN(date.getTime())) return input as VNodeChild;
   const tokens: Record<string, string> = {
     yyyy: String(date.getFullYear()),
