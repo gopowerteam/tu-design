@@ -14,7 +14,7 @@ tu-design 按用途将组件分为四类：**基础组件**、**表单组件**�
 [**Alert** 警告提示<br><span>语义化警示条，支持五种变体、内置图标与可关闭交互。</span>](/components/alert)
 [**Avatar** 头像<br><span>头像，含图片加载与回退（Ark UI）。</span>](/components/avatar)
 [**AvatarGroup** 头像组<br><span>头像组，数量折叠、悬停展开与垂直排列。</span>](/components/avatar-group)
-[**Badge** 徽章<br><span>轻量状态徽标，支持四种变体。</span>](/components/badge)
+[**Badge** 徽章<br><span>轻量状态徽标，支持六种变体。</span>](/components/badge)
 [**Button** 按钮<br><span>带变体与尺寸，支持 `as` 与 `asChild` 组合。</span>](/components/button)
 [**Calendar** 日历<br><span>紧凑日历卡，standalone / embedded 双形态。</span>](/components/calendar)
 [**Card** 卡片<br><span>卡片容器族：Header/Title/Description/Content/Footer。</span>](/components/card)

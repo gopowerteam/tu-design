@@ -62,6 +62,31 @@ describe("columnRenders", () => {
     expect(wrapper.findAll("span[class*='rounded-md']")).toHaveLength(2);
   });
 
+  it("dict：映射条目支持 success / warning 语义 Badge 变体", () => {
+    const r = columnRenders<Order>();
+    const status = { key: "status", title: "状态" };
+    const mapping = {
+      online: { label: "在线", variant: "success" as const },
+      pending: { label: "待处理", variant: "warning" as const },
+    };
+    const wrapper = mount({
+      setup() {
+        return () =>
+          h("div", [
+            r.dict(mapping)({ ...ORDER, status: "online" }, 0, status),
+            r.dict(mapping)({ ...ORDER, status: "pending" }, 1, status),
+          ]);
+      },
+    });
+    const badges = wrapper.findAll("span");
+    expect(badges[0]!.text()).toBe("在线");
+    expect(badges[0]!.classes()).toContain("bg-success");
+    expect(badges[0]!.classes()).toContain("text-success-foreground");
+    expect(badges[1]!.text()).toBe("待处理");
+    expect(badges[1]!.classes()).toContain("bg-warning");
+    expect(badges[1]!.classes()).toContain("text-warning-foreground");
+  });
+
   // ---------- date ----------
   it("date：默认 yyyy-MM-dd，支持令牌与补零，非法输入原样显示", () => {
     const r = columnRenders<Order>();

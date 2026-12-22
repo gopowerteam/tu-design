@@ -1256,12 +1256,12 @@ const table = defineTable<Order>({
 
 <DemoPreview file="table-render/DictDemo.vue" />
 
-| 参数 / 字段     | 类型                                                      | 默认 | 说明                                                                       |
-| --------------- | --------------------------------------------------------- | ---- | -------------------------------------------------------------------------- |
-| `mapping`       | `Record<string \| number, string \| DictEntry>`           | —    | 键为字段**原始值**，值为显示内容                                           |
-| `DictEntry`     | `string \| { label: string; variant?: DictEntryVariant }` | —    | 字符串 = 纯文本；对象 = Badge 形态                                         |
-| `variant`       | `"default" \| "secondary" \| "destructive" \| "outline"`  | —    | 条目级 Badge 变体（`default` 即主题色实底）                                |
-| `options.badge` | `DictEntryVariant \| true`                                | —    | 整列统一 Badge 的简写；`true` 用 Badge 默认变体；**条目级 `variant` 优先** |
+| 参数 / 字段     | 类型                                                                               | 默认 | 说明                                                                       |
+| --------------- | ---------------------------------------------------------------------------------- | ---- | -------------------------------------------------------------------------- |
+| `mapping`       | `Record<string \| number, string \| DictEntry>`                                    | —    | 键为字段**原始值**，值为显示内容                                           |
+| `DictEntry`     | `string \| { label: string; variant?: DictEntryVariant }`                          | —    | 字符串 = 纯文本；对象 = Badge 形态                                         |
+| `variant`       | `"default" \| "secondary" \| "destructive" \| "success" \| "warning" \| "outline"` | —    | 条目级 Badge 变体（`default` 即主题色实底）                                |
+| `options.badge` | `DictEntryVariant \| true`                                                         | —    | 整列统一 Badge 的简写；`true` 用 Badge 默认变体；**条目级 `variant` 优先** |
 
 行为细则：
 

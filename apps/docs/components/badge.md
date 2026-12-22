@@ -1,11 +1,11 @@
 ---
 title: Badge 徽章
-description: 轻量状态徽标，支持四种变体。
+description: 轻量状态徽标，支持六种变体。
 ---
 
 # Badge
 
-轻量状态徽标，支持四种变体。
+轻量状态徽标，支持六种变体。
 
 安装：
 
@@ -22,6 +22,8 @@ npx @tu-design/cli add badge
 - `default`（默认）：主题色实底，用于强调当前状态或新内容；
 - `secondary`：次级实底，用于弱化的分类标签；
 - `destructive`：危险色实底，用于失败、删除等告警语义；
+- `success`：成功色实底，用于在线、已接通、启用等正向状态；
+- `warning`：警告色实底，用于待处理、匹配中等提醒状态；
 - `outline`：仅边框，用于中性标签，可融入任意背景。
 
 ## 带图标
@@ -44,10 +46,10 @@ Badge 为单组件，无子组件；变体类由 `badgeVariants`（cva）统一�
 
 ### Props
 
-| Prop      | 类型                                                     | 默认值      | 说明                          |
-| --------- | -------------------------------------------------------- | ----------- | ----------------------------- |
-| `variant` | `'default' \| 'secondary' \| 'destructive' \| 'outline'` | `'default'` | 视觉变体                      |
-| `class`   | `string`                                                 | —           | 追加/覆盖样式（经 `cn` 合并） |
+| Prop      | 类型                                                                               | 默认值      | 说明                          |
+| --------- | ---------------------------------------------------------------------------------- | ----------- | ----------------------------- |
+| `variant` | `'default' \| 'secondary' \| 'destructive' \| 'success' \| 'warning' \| 'outline'` | `'default'` | 视觉变体                      |
+| `class`   | `string`                                                                           | —           | 追加/覆盖样式（经 `cn` 合并） |
 
 ### Events
 
@@ -68,6 +70,8 @@ Badge 样式由以下 CSS 变量驱动（完整机制见[主题](/guide/theming)
 | `--primary` / `--primary-foreground`     | `default` 变体底色/文字       |
 | `--secondary` / `--secondary-foreground` | `secondary` 变体底色/文字     |
 | `--destructive`                          | `destructive` 变体底色        |
+| `--success` / `--success-foreground`     | `success` 变体底色/文字       |
+| `--warning` / `--warning-foreground`     | `warning` 变体底色/文字       |
 | `--foreground`                           | `outline` 变体文字色          |
 | `--input`                                | `outline` 变体边框色          |
 | `--radius`                               | 圆角基准（`rounded-md` 派生） |
