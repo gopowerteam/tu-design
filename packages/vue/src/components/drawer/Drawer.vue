@@ -33,6 +33,16 @@ const { ids: rootIds } = useOverlayIds(attrs, {
 
 type Placement = "top" | "right" | "bottom" | "left";
 type Size = "sm" | "default" | "lg";
+type DrawerSwipeDirection = "up" | "down" | "start" | "end";
+
+// placement 为物理方向，Zag swipeDirection 横向用 start/end（当前按 LTR 声明；
+// RTL 下 start/end 会随 locale dir 反转，与组件物理 CSS 不一致，RTL 支持另议）
+const placementSwipeDirection: Record<Placement, DrawerSwipeDirection> = {
+  top: "up",
+  right: "end",
+  bottom: "down",
+  left: "start",
+};
 
 // 用运行时 props 显式 default: undefined：Boolean prop 缺省时 Vue 会 cast 成 false，
 // 导致无法区分「未传（非受控）」与「传了 false（受控关闭）」。
@@ -144,6 +154,7 @@ const preventScroll = overlayPreventScroll();
     :prevent-scroll="preventScroll"
     :lazy-mount="props.lazyMount"
     :unmount-on-exit="props.unmountOnExit"
+    :swipe-direction="placementSwipeDirection[props.placement]"
     @update:open="setOpen"
   >
     <ArkDrawer.Trigger v-if="$slots.trigger" as-child>

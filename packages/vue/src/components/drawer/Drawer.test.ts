@@ -144,21 +144,29 @@ describe("Drawer", () => {
   });
 
   it.each([
-    ["right", "slide-in-from-right", "slide-out-to-right", "sm:w-96"],
-    ["left", "slide-in-from-left", "slide-out-to-left", "sm:w-96"],
-    ["top", "slide-in-from-top", "slide-out-to-top", "sm:h-80"],
-    ["bottom", "slide-in-from-bottom", "slide-out-to-bottom", "sm:h-80"],
+    ["right", "right", "slide-in-from-right", "slide-out-to-right", "sm:w-96"],
+    ["left", "left", "slide-in-from-left", "slide-out-to-left", "sm:w-96"],
+    ["top", "up", "slide-in-from-top", "slide-out-to-top", "sm:h-80"],
+    ["bottom", "down", "slide-in-from-bottom", "slide-out-to-bottom", "sm:h-80"],
   ] as const)(
-    "placement=%s：动画 class 随方向自适应，尺寸档位（sm: 前缀）生效",
-    (placement, slideIn, slideOut, sizeClass) => {
+    "placement=%s：data-swipe-direction=%s，动画 class 与尺寸档位随方向自适应",
+    (placement, swipeDirection, slideIn, slideOut, sizeClass) => {
       const w = mountDrawer({ placement });
       const el = content()!;
+      // Root 接收 end/start，DOM 上 data-swipe-direction 为解析后的物理方向
+      expect(el.dataset.swipeDirection).toBe(swipeDirection);
       expect(el.className).toContain(slideIn);
       expect(el.className).toContain(slideOut);
       expect(el.className).toContain(sizeClass);
       w.unmount();
     },
   );
+
+  it("placement 默认 right：swipeDirection 不为缺省纵向 down", () => {
+    const w = mountDrawer();
+    expect(content()!.dataset.swipeDirection).toBe("right");
+    w.unmount();
+  });
 
   it("size 档位：侧向映射宽度（sm/lg），顶/底向映射高度，均带 sm: 前缀", () => {
     const wSide = mountDrawer({ size: "lg" });

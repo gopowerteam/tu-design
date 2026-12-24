@@ -23,7 +23,7 @@ npx @tu-design/cli add drawer
 
 ## 弹出方向
 
-`placement` 支持 `top` / `right`（默认）/ `bottom` / `left` 四个方向；右侧抽屉从右滑入、左侧从左滑入、顶部从上滑入、底部从下滑入，退场对称滑出：
+`placement` 支持 `top` / `right`（默认）/ `bottom` / `left` 四个方向；右侧抽屉从右滑入、左侧从左滑入、顶部从上滑入、底部从下滑入，退场对称滑出。拖拽/滑动关闭手势方向同样跟随 `placement`（右/左沿水平轴，顶/底沿垂直轴）；当前按 LTR 物理方向语义处理。
 
 <DemoPreview file="drawer/DrawerPlacements.vue" />
 
@@ -129,5 +129,5 @@ Drawer 样式由以下 CSS 变量驱动（完整机制见[主题](/guide/theming
 ```
 
 ::: tip 微前端环境
-本组件为浮层组件，在 wujie 微前端 / Shadow DOM 沙箱下会自动适配传送目标与定位策略，详见[微前端与沙箱](/guide/micro-frontend)。模态打开时的滚动锁在 wujie 下自动禁用（宿主视口宽被误补偿为滚动条宽会导致整页重排抖动，见 [issue #4](https://github.com/gopowerteam/tu-design/issues/4)）。遮罩与面板消费模态层 `--z-modal`（60），保证盖住置于 50~59 的宿主 chrome；层叠契约详见[主题 · z-index 层叠体系](/guide/theming)。
+本组件为浮层组件，在 wujie 微前端 / Shadow DOM 沙箱下会自动适配传送目标与定位策略，详见[微前端与沙箱](/guide/micro-frontend)。模态打开时的滚动锁在 wujie 下自动禁用（宿主视口宽被误补偿为滚动条宽会导致整页重排抖动，见 [issue #4](https://github.com/gopowerteam/tu-design/issues/4)）。`placement` 已映射到 Ark Drawer 的 `swipeDirection`，修正 wujie graft 下默认抽屉被纵向偏移与手势轴错误的问题（见 [issue #24](https://github.com/gopowerteam/tu-design/issues/24)）；若内容尺寸超过 grafted `documentElement` 客户区尺寸（如 `<sm` 全宽/全高或窄容器），仍可能受 Zag `viewportSize` 测量限制而残留偏移，属已知边界。遮罩与面板消费模态层 `--z-modal`（60），保证盖住置于 50~59 的宿主 chrome；层叠契约详见[主题 · z-index 层叠体系](/guide/theming)。
 :::
